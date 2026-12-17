@@ -10,7 +10,6 @@ import os
 import re
 import shutil
 import tempfile
-import streamlit.components.v1 as components
 import json
 import urllib.request
 from urllib.parse import quote as urlquote
@@ -30,7 +29,7 @@ from cost_estimation import estimate_repair_cost, estimate_from_detections as ge
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "vehicle_damage.db"
-MODEL_PATH = BASE_DIR / "models" / "best.pt"
+MODEL_PATH = BASE_DIR / "models" / "parts_damage_v11n.pt"
 HERO_SVG_PATH = BASE_DIR / "static" / "hero_car.svg"
 REFERENCE_HOME_PATH = BASE_DIR / "static" / "reference_home.png"
 HOME_HERO_PATH = BASE_DIR / "static" / "hero_red_scene.jpg"
@@ -203,9 +202,13 @@ def load_reference_home_data():
 
 
 @st.cache_resource
+def _load_yolo_cached(path_str, mtime):
+    return YOLO(path_str)
+
+
 def load_yolo_model():
     if MODEL_PATH.exists():
-        return YOLO(str(MODEL_PATH))
+        return _load_yolo_cached(str(MODEL_PATH), MODEL_PATH.stat().st_mtime)
     return None
 
 
@@ -255,15 +258,13 @@ def analyse_vehicle(uploaded_bytes, confidence):
 
     image = load_image(uploaded_bytes)
     image.thumbnail((1280, 1280))
-    array = np.array(image)
-
     def run(conf):
-        return model.predict(source=array, conf=conf, iou=0.50, verbose=False)[0]
+        return model.predict(source=image, imgsz=640, conf=conf, iou=0.50, verbose=False)[0]
 
     result = run(confidence)
     low_conf = False
-    if (result.boxes is None or len(result.boxes) == 0) and confidence > 0.30:
-        retry = run(0.30)          # second chance for phone photos / tricky lighting
+    if (result.boxes is None or len(result.boxes) == 0) and confidence > 0.25:
+        retry = run(0.25)          # second chance for phone photos / tricky lighting
         if retry.boxes is not None and len(retry.boxes) > 0:
             result, low_conf = retry, True
 
@@ -279,16 +280,19 @@ def analyse_vehicle(uploaded_bytes, confidence):
                 class_name = class_names[class_id]
 
             xyxy = box.xyxy[0].tolist()
-            ah, aw = array.shape[:2]
+            aw, ah = image.size
+            cname = str(class_name)
+            pinfo = PART_DAMAGE_MAP.get(cname.strip().lower())
             detections.append({
-                "name": str(class_name),
+                "name": cname,
+                "part": pinfo[0] if pinfo else None,
                 "confidence": score,
                 "low_conf": low_conf,
                 "box": [xyxy[0] / aw, xyxy[1] / ah, xyxy[2] / aw, xyxy[3] / ah]
             })
 
     detections.sort(key=lambda item: item["confidence"], reverse=True)
-    return image, result.plot(), detections
+    return image, draw_damage(image, detections), detections
 
 
 def insert_customer_report(customer, phone, area, vehicle, damage,
@@ -464,28 +468,9 @@ div[data-testid="stVerticalBlockBorderWrapper"]:has(.portal-card-wrap):hover { t
 .band-pin { position:absolute; top:-4px; width:4px; height:16px; background:#ff4b57; border-radius:2px; transform:translateX(-2px); }
 .link-btn { display:inline-block; margin:8px 8px 0 0; padding:8px 14px; border-radius:8px; background:#18181b; border:1px solid #ff303b; color:#fff !important; text-decoration:none; font-weight:700; font-size:13px; }
 .link-btn:hover { background:#3b080d; }
-/* THREE-DOTS MENU (polished) */
-[data-testid="stPopover"] { display:flex; justify-content:flex-end; }
-[data-testid="stPopover"] button { width:48px !important; min-width:48px !important; height:48px !important; padding:0 !important; border-radius:50% !important; background:linear-gradient(145deg,#1d1d21,#0d0d0f) !important; border:1.5px solid #ff303b !important; color:#fff !important; box-shadow:0 4px 14px rgba(0,0,0,.65), 0 0 0 0 rgba(255,48,59,.5) !important; transition:transform .25s ease, box-shadow .25s ease, background .25s ease !important; }
-[data-testid="stPopover"] button p { margin:0 !important; font-size:26px !important; font-weight:900 !important; line-height:1 !important; }
-[data-testid="stPopover"] button svg, [data-testid="stPopover"] button [data-testid="stIconMaterial"] { display:none !important; }
-[data-testid="stPopover"] button:hover { transform:rotate(90deg) scale(1.07); background:linear-gradient(145deg,#3b080d,#160507) !important; box-shadow:0 0 20px rgba(255,48,59,.7) !important; }
-[data-testid="stPopoverBody"] { background:linear-gradient(180deg,#151517,#0b0b0d) !important; border:1px solid #64202c !important; border-radius:16px !important; box-shadow:0 18px 50px rgba(0,0,0,.75), 0 0 0 1px rgba(255,48,59,.15) !important; min-width:310px; max-width:92vw; max-height:78vh; overflow-y:auto; padding:14px !important; }
-[data-testid="stPopoverBody"] hr { border-color:#2a2a2e !important; margin:10px 0 !important; }
-[data-testid="stPopoverBody"] .stButton > button { justify-content:flex-start !important; text-align:left !important; background:transparent !important; border:1px solid transparent !important; color:#f1eef0 !important; font-weight:600 !important; font-size:14px !important; text-transform:none !important; letter-spacing:0 !important; padding:9px 12px !important; border-radius:10px !important; box-shadow:none !important; transition:background .2s ease, transform .2s ease, border-color .2s ease !important; }
-[data-testid="stPopoverBody"] .stButton > button:hover { background:#2a0b0f !important; border-color:#ff303b !important; transform:translateX(3px); }
-[data-testid="stPopoverBody"] .st-key-menu_logout button { color:#ff6b75 !important; }
-[data-testid="stPopoverBody"] .st-key-menu_reset button { color:#9a9498 !important; }
-[data-testid="stPopoverBody"] [data-testid="stForm"] { border:1px solid #2e2e33 !important; border-radius:12px !important; padding:12px !important; background:#101012; }
-[data-testid="stPopoverBody"] [data-testid="stForm"] button { justify-content:center !important; background:linear-gradient(135deg,#e10e20,#9d0814) !important; border:1px solid #ff303b !important; color:#fff !important; font-weight:800 !important; }
-[data-testid="stPopoverBody"] [data-testid="stExpander"] { border:1px solid #2e2e33 !important; border-radius:12px !important; background:#101012; }
-.mn-head { display:flex; gap:12px; align-items:center; padding:12px; border-radius:14px; background:linear-gradient(135deg,#2a0b0f,#151517); border:1px solid #4a1a20; margin-bottom:6px; }
-.mn-avatar { width:46px; height:46px; border-radius:50%; background:linear-gradient(145deg,#ff4b57,#a1101b); color:#fff; font-weight:900; font-size:20px; display:flex; align-items:center; justify-content:center; box-shadow:0 0 14px rgba(255,48,59,.5); flex:none; }
-.mn-name { font-weight:800; font-size:15px; color:#fff; line-height:1.2; }
-.mn-sub { font-size:12px; color:#a8a2a5; margin:2px 0 5px; }
-.mn-pill { display:inline-block; font-size:10.5px; letter-spacing:1px; padding:2px 9px; border-radius:999px; background:#1d1d21; color:#bdb8ba; border:1px solid #3a3a40; font-weight:700; }
-.mn-pill.on { background:#0f2a18; color:#6fe39a; border-color:#1f6b3a; }
-.mn-section { font-size:11px; letter-spacing:2px; font-weight:800; color:#ff4b57; margin:4px 2px 4px; }
+/* THREE-DOTS MENU */
+[data-testid="stPopover"] button, details[data-testid="stExpander"] > summary.menu-dots { min-width:46px; height:46px; padding:0 !important; font-size:24px !important; font-weight:900 !important; border-radius:10px; line-height:1; }
+[data-testid="stPopoverBody"] { background:#101012 !important; border:1px solid #64202c !important; border-radius:12px; min-width:300px; }
 /* NAV FIX: Streamlit header overlay was blocking clicks on the top buttons */
 header[data-testid="stHeader"], [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"] { display:none !important; }
 .block-container { padding-top:1rem !important; }
@@ -523,7 +508,7 @@ def go_to_page(page_name):
 LOGO_HTML = """<div class="av-logo"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="avg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff4b57"/><stop offset="1" stop-color="#b00a14"/></linearGradient></defs><polygon points="32,3 58,18 58,46 32,61 6,46 6,18" fill="#0d0d0f" stroke="url(#avg)" stroke-width="3" stroke-linejoin="round"/><path d="M14 39 L18 31 Q20 28 24 28 L38 28 Q42 28 45 32 L50 36 Q52 37 52 39 L52 42 L14 42 Z" fill="url(#avg)"/><path d="M22 31 L26 31 L26 35 L19 35 Z M29 31 L38 31 L42 35 L29 35 Z" fill="#0d0d0f" opacity=".75"/><circle cx="22" cy="43" r="4.5" fill="#0d0d0f" stroke="#fff" stroke-width="2"/><circle cx="44" cy="43" r="4.5" fill="#0d0d0f" stroke="#fff" stroke-width="2"/><g class="scan"><line x1="11" y1="36" x2="53" y2="36" stroke="#fff" stroke-width="1.6" stroke-linecap="round"/></g><path d="M12 22 V17 H17 M52 22 V17 H47" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg><div><div class="av-name">AUTOVISION <span>AI</span></div><div class="av-sub">VEHICLE DAMAGE INSPECTION</div><div class="av-bar"></div></div></div>"""
 
 LANGS = ["English", "ಕನ್ನಡ", "हिन्दी"]
-TR = {'⋮ Menu': ('⋮ ಮೆನು', '⋮ मेनू'), 'Signed in as mechanic': ('ಮೆಕ್ಯಾನಿಕ್ ಆಗಿ ಲಾಗಿನ್ ಆಗಿದ್ದೀರಿ', 'मैकेनिक के रूप में लॉग इन'), '**👋 Welcome, guest**': ('**👋 ಸ್ವಾಗತ, ಅತಿಥಿ**', '**👋 स्वागत है, अतिथि**'), 'Not signed in. Customers do not need to log in.': ('ಲಾಗಿನ್ ಆಗಿಲ್ಲ. ಗ್ರಾಹಕರು ಲಾಗಿನ್ ಆಗುವ ಅಗತ್ಯವಿಲ್ಲ.', 'लॉग इन नहीं है। ग्राहकों को लॉग इन करने की ज़रूरत नहीं।'), '🔧 Mechanic dashboard': ('🔧 ಮೆಕ್ಯಾನಿಕ್ ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್', '🔧 मैकेनिक डैशबोर्ड'), '🚪 Log out': ('🚪 ಲಾಗ್ ಔಟ್', '🚪 लॉग आउट'), 'Mechanic phone number': ('ಮೆಕ್ಯಾನಿಕ್ ಫೋನ್ ಸಂಖ್ಯೆ', 'मैकेनिक फ़ोन नंबर'), 'Password': ('ಪಾಸ್\u200cವರ್ಡ್', 'पासवर्ड'), '🔑 LOG IN': ('🔑 ಲಾಗಿನ್', '🔑 लॉग इन'), 'Incorrect phone number or password.': ('ಫೋನ್ ಸಂಖ್ಯೆ ಅಥವಾ ಪಾಸ್\u200cವರ್ಡ್ ತಪ್ಪಾಗಿದೆ.', 'फ़ोन नंबर या पासवर्ड गलत है।'), '📝 Register a workshop': ('📝 ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ', '📝 वर्कशॉप पंजीकरण'), 'QUICK LINKS': ('ತ್ವರಿತ ಲಿಂಕ್\u200cಗಳು', 'त्वरित लिंक'), '📷 New damage inspection': ('📷 ಹೊಸ ಹಾನಿ ಪರಿಶೀಲನೆ', '📷 नई क्षति जाँच'), '📂 My reports and history': ('📂 ನನ್ನ ವರದಿಗಳು ಮತ್ತು ಇತಿಹಾಸ', '📂 मेरी रिपोर्ट और इतिहास'), '🧾 Track repair / quotations': ('🧾 ರಿಪೇರಿ / ಕೊಟೇಶನ್ ಟ್ರ್ಯಾಕ್', '🧾 मरम्मत / कोटेशन ट्रैक करें'), '🔐 Admin dashboard': ('🔐 ಅಡ್ಮಿನ್ ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್', '🔐 एडमिन डैशबोर्ड'), 'Log out of admin': ('ಅಡ್ಮಿನ್\u200cನಿಂದ ಲಾಗ್ ಔಟ್', 'एडमिन से लॉग आउट'), '❓ How it works': ('❓ ಇದು ಹೇಗೆ ಕೆಲಸ ಮಾಡುತ್ತದೆ', '❓ यह कैसे काम करता है'), '🛟 Help and tips': ('🛟 ಸಹಾಯ ಮತ್ತು ಸಲಹೆಗಳು', '🛟 सहायता और सुझाव'), '🔄 Reset session': ('🔄 ಸೆಶನ್ ಮರುಹೊಂದಿಸಿ', '🔄 सेशन रीसेट करें'), 'Ask about your repair…': ('ನಿಮ್ಮ ರಿಪೇರಿ ಬಗ್ಗೆ ಕೇಳಿ…', 'अपनी मरम्मत के बारे में पूछें…'), 'SEND': ('ಕಳುಹಿಸಿ', 'भेजें'), 'Clear chat': ('ಚಾಟ್ ತೆರವುಗೊಳಿಸಿ', 'चैट साफ़ करें'), '💬 Ask the AutoVision assistant': ('💬 ಆಟೋವಿಷನ್ ಸಹಾಯಕರನ್ನು ಕೇಳಿ', '💬 ऑटोविज़न सहायक से पूछें'), 'Admin password': ('ಅಡ್ಮಿನ್ ಪಾಸ್\u200cವರ್ಡ್', 'एडमिन पासवर्ड'), 'OPEN DASHBOARD': ('ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್ ತೆರೆಯಿರಿ', 'डैशबोर्ड खोलें'), 'Incorrect password.': ('ಪಾಸ್\u200cವರ್ಡ್ ತಪ್ಪಾಗಿದೆ.', 'पासवर्ड गलत है।'), '**Most common damage**': ('**ಅತಿ ಸಾಮಾನ್ಯ ಹಾನಿ**', '**सबसे आम क्षति**'), '**Severity split**': ('**ತೀವ್ರತೆ ವಿಂಗಡಣೆ**', '**गंभीरता विभाजन**'), '**Reports by area**': ('**ಪ್ರದೇಶವಾರು ವರದಿಗಳು**', '**क्षेत्रवार रिपोर्ट**'), '**Repair status**': ('**ರಿಪೇರಿ ಸ್ಥಿತಿ**', '**मरम्मत की स्थिति**'), '**Reports per day**': ('**ದಿನಕ್ಕೆ ವರದಿಗಳು**', '**प्रति दिन रिपोर्ट**'), '**Recent reports**': ('**ಇತ್ತೀಚಿನ ವರದಿಗಳು**', '**हाल की रिपोर्ट**'), '**Workshop leaderboard**': ('**ವರ್ಕ್\u200cಶಾಪ್ ಲೀಡರ್\u200cಬೋರ್ಡ್**', '**वर्कशॉप लीडरबोर्ड**'), '⬇ EXPORT ALL REPORTS (CSV)': ('⬇ ಎಲ್ಲಾ ವರದಿಗಳನ್ನು ರಫ್ತು ಮಾಡಿ (CSV)', '⬇ सभी रिपोर्ट एक्सपोर्ट करें (CSV)'), 'Vehicle Damage Inspection': ('ವಾಹನ ಹಾನಿ ಪರಿಶೀಲನೆ', 'वाहन क्षति निरीक्षण'), '📂 My previous reports': ('📂 ನನ್ನ ಹಿಂದಿನ ವರದಿಗಳು', '📂 मेरी पिछली रिपोर्ट'), 'Enter your 10-digit phone number': ('ನಿಮ್ಮ 10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆಯನ್ನು ನಮೂದಿಸಿ', 'अपना 10 अंकों का फ़ोन नंबर दर्ज करें'), 'No reports found for this number.': ('ಈ ಸಂಖ್ಯೆಗೆ ವರದಿಗಳು ಸಿಗಲಿಲ್ಲ.', 'इस नंबर के लिए कोई रिपोर्ट नहीं मिली।'), '🧾 Insurance claim checklist': ('🧾 ವಿಮಾ ಕ್ಲೈಮ್ ಪರಿಶೀಲನಾ ಪಟ್ಟಿ', '🧾 बीमा क्लेम चेकलिस्ट'), 'Upload vehicle image': ('ವಾಹನದ ಚಿತ್ರ ಅಪ್\u200cಲೋಡ್ ಮಾಡಿ', 'वाहन की तस्वीर अपलोड करें'), 'Detection confidence': ('ಪತ್ತೆ ವಿಶ್ವಾಸ ಮಟ್ಟ', 'पहचान विश्वास स्तर'), '⚡ ANALYSE VEHICLE DAMAGE': ('⚡ ವಾಹನ ಹಾನಿ ವಿಶ್ಲೇಷಿಸಿ', '⚡ वाहन क्षति का विश्लेषण करें'), 'Upload a vehicle image first.': ('ಮೊದಲು ವಾಹನದ ಚಿತ್ರ ಅಪ್\u200cಲೋಡ್ ಮಾಡಿ.', 'पहले वाहन की तस्वीर अपलोड करें।'), 'START NEW INSPECTION': ('ಹೊಸ ಪರಿಶೀಲನೆ ಪ್ರಾರಂಭಿಸಿ', 'नई जाँच शुरू करें'), '### AI Inspection Result': ('### AI ಪರಿಶೀಲನೆ ಫಲಿತಾಂಶ', '### AI निरीक्षण परिणाम'), 'AI cost estimates are indicative and must be confirmed by a mechanic.': ('AI ವೆಚ್ಚದ ಅಂದಾಜುಗಳು ಸೂಚಕ ಮಾತ್ರ; ಮೆಕ್ಯಾನಿಕ್ ದೃಢೀಕರಿಸಬೇಕು.', 'AI लागत अनुमान केवल संकेतक हैं; मैकेनिक को पुष्टि करनी होगी।'), '### Share report with mechanics': ('### ಮೆಕ್ಯಾನಿಕ್\u200cಗಳೊಂದಿಗೆ ವರದಿ ಹಂಚಿಕೊಳ್ಳಿ', '### मैकेनिकों के साथ रिपोर्ट साझा करें'), 'Customer name': ('ಗ್ರಾಹಕರ ಹೆಸರು', 'ग्राहक का नाम'), '10-digit phone number': ('10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆ', '10 अंकों का फ़ोन नंबर'), 'Vehicle make': ('ವಾಹನ ತಯಾರಕ', 'वाहन निर्माता'), 'Area in Bengaluru': ('ಬೆಂಗಳೂರಿನ ಪ್ರದೇಶ', 'बेंगलुरु में क्षेत्र'), 'If other, type your area': ('ಇತರೆ ಆದರೆ, ನಿಮ್ಮ ಪ್ರದೇಶ ಬರೆಯಿರಿ', 'अन्य हो तो अपना क्षेत्र लिखें'), 'Vehicle model': ('ವಾಹನ ಮಾದರಿ', 'वाहन मॉडल'), 'SHARE DAMAGE REPORT': ('ಹಾನಿ ವರದಿ ಹಂಚಿಕೊಳ್ಳಿ', 'क्षति रिपोर्ट साझा करें'), 'Please complete all fields.': ('ದಯವಿಟ್ಟು ಎಲ್ಲಾ ಕ್ಷೇತ್ರಗಳನ್ನು ಭರ್ತಿ ಮಾಡಿ.', 'कृपया सभी फ़ील्ड भरें।'), 'Enter a valid 10-digit phone number.': ('ಮಾನ್ಯ 10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆ ನಮೂದಿಸಿ.', 'मान्य 10 अंकों का फ़ोन नंबर दर्ज करें।'), '⬇ DOWNLOAD PDF REPORT': ('⬇ PDF ವರದಿ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ', '⬇ PDF रिपोर्ट डाउनलोड करें'), 'Mechanic Portal': ('ಮೆಕ್ಯಾನಿಕ್ ಪೋರ್ಟಲ್', 'मैकेनिक पोर्टल'), 'Mechanic / workshop name': ('ಮೆಕ್ಯಾನಿಕ್ / ವರ್ಕ್\u200cಶಾಪ್ ಹೆಸರು', 'मैकेनिक / वर्कशॉप का नाम'), 'Mobile number': ('ಮೊಬೈಲ್ ಸಂಖ್ಯೆ', 'मोबाइल नंबर'), 'Workshop area': ('ವರ್ಕ್\u200cಶಾಪ್ ಪ್ರದೇಶ', 'वर्कशॉप क्षेत्र'), 'Create password': ('ಪಾಸ್\u200cವರ್ಡ್ ರಚಿಸಿ', 'पासवर्ड बनाएँ'), 'Confirm password': ('ಪಾಸ್\u200cವರ್ಡ್ ದೃಢೀಕರಿಸಿ', 'पासवर्ड की पुष्टि करें'), 'REGISTER WORKSHOP': ('ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ ಮಾಡಿ', 'वर्कशॉप पंजीकृत करें'), 'Registered phone number': ('ನೋಂದಾಯಿತ ಫೋನ್ ಸಂಖ್ಯೆ', 'पंजीकृत फ़ोन नंबर'), 'LOGIN': ('ಲಾಗಿನ್', 'लॉग इन'), 'Register Workshop': ('ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ', 'वर्कशॉप पंजीकरण'), 'Mechanic Login': ('ಮೆಕ್ಯಾನಿಕ್ ಲಾಗಿನ್', 'मैकेनिक लॉगिन'), '⭐ Customer reviews': ('⭐ ಗ್ರಾಹಕರ ವಿಮರ್ಶೆಗಳು', '⭐ ग्राहक समीक्षाएँ'), 'Edit workshop profile': ('ವರ್ಕ್\u200cಶಾಪ್ ಪ್ರೊಫೈಲ್ ಸಂಪಾದಿಸಿ', 'वर्कशॉप प्रोफ़ाइल संपादित करें'), 'Services offered': ('ನೀಡುವ ಸೇವೆಗಳು', 'दी जाने वाली सेवाएँ'), 'Working hours': ('ಕೆಲಸದ ಸಮಯ', 'कार्य समय'), 'SAVE PROFILE': ('ಪ್ರೊಫೈಲ್ ಉಳಿಸಿ', 'प्रोफ़ाइल सहेजें'), '🔒 Change password': ('🔒 ಪಾಸ್\u200cವರ್ಡ್ ಬದಲಿಸಿ', '🔒 पासवर्ड बदलें'), 'Current password': ('ಪ್ರಸ್ತುತ ಪಾಸ್\u200cವರ್ಡ್', 'वर्तमान पासवर्ड'), 'New password': ('ಹೊಸ ಪಾಸ್\u200cವರ್ಡ್', 'नया पासवर्ड'), 'Confirm new password': ('ಹೊಸ ಪಾಸ್\u200cವರ್ಡ್ ದೃಢೀಕರಿಸಿ', 'नए पासवर्ड की पुष्टि करें'), 'UPDATE PASSWORD': ('ಪಾಸ್\u200cವರ್ಡ್ ನವೀಕರಿಸಿ', 'पासवर्ड अपडेट करें'), 'LOG OUT': ('ಲಾಗ್ ಔಟ್', 'लॉग आउट'), '### Customer requests matching your area': ('### ನಿಮ್ಮ ಪ್ರದೇಶಕ್ಕೆ ಹೊಂದುವ ಗ್ರಾಹಕರ ವಿನಂತಿಗಳು', '### आपके क्षेत्र के ग्राहक अनुरोध'), 'Show requests': ('ವಿನಂತಿಗಳನ್ನು ತೋರಿಸಿ', 'अनुरोध दिखाएँ'), 'Severity': ('ತೀವ್ರತೆ', 'गंभीरता'), 'UPDATE STATUS': ('ಸ್ಥಿತಿ ನವೀಕರಿಸಿ', 'स्थिति अपडेट करें'), 'Parts (₹)': ('ಬಿಡಿಭಾಗಗಳು (₹)', 'पार्ट्स (₹)'), 'Labour (₹)': ('ಕೂಲಿ (₹)', 'मज़दूरी (₹)'), 'Paint (₹)': ('ಬಣ್ಣ (₹)', 'पेंट (₹)'), 'Days needed': ('ಬೇಕಾದ ದಿನಗಳು', 'आवश्यक दिन'), 'Warranty': ('ವಾರಂಟಿ', 'वारंटी'), 'Repair details': ('ರಿಪೇರಿ ವಿವರಗಳು', 'मरम्मत विवरण'), 'SUBMIT / UPDATE QUOTATION': ('ಕೊಟೇಶನ್ ಸಲ್ಲಿಸಿ / ನವೀಕರಿಸಿ', 'कोटेशन जमा / अपडेट करें'), 'WITHDRAW MY QUOTE': ('ನನ್ನ ಕೊಟೇಶನ್ ಹಿಂಪಡೆಯಿರಿ', 'मेरा कोटेशन वापस लें'), 'Compare Mechanic Quotations': ('ಮೆಕ್ಯಾನಿಕ್ ಕೊಟೇಶನ್\u200cಗಳನ್ನು ಹೋಲಿಸಿ', 'मैकेनिक कोटेशन की तुलना करें'), 'Damage Report ID': ('ಹಾನಿ ವರದಿ ಐಡಿ', 'क्षति रिपोर्ट आईडी'), 'Customer phone number': ('ಗ್ರಾಹಕರ ಫೋನ್ ಸಂಖ್ಯೆ', 'ग्राहक का फ़ोन नंबर'), 'FIND QUOTATIONS': ('ಕೊಟೇಶನ್\u200cಗಳನ್ನು ಹುಡುಕಿ', 'कोटेशन खोजें'), 'Report ID not found.': ('ವರದಿ ಐಡಿ ಸಿಗಲಿಲ್ಲ.', 'रिपोर्ट आईडी नहीं मिली।'), 'Phone number does not match this report.': ('ಫೋನ್ ಸಂಖ್ಯೆ ಈ ವರದಿಗೆ ಹೊಂದುವುದಿಲ್ಲ.', 'फ़ोन नंबर इस रिपोर्ट से मेल नहीं खाता।'), '⬇ DOWNLOAD COMPLETE REPAIR JOURNEY (PDF)': ('⬇ ಸಂಪೂರ್ಣ ರಿಪೇರಿ ಪ್ರಯಾಣ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ (PDF)', '⬇ पूरी मरम्मत यात्रा डाउनलोड करें (PDF)'), 'No quotations received yet. Please check again later.': ('ಇನ್ನೂ ಕೊಟೇಶನ್\u200cಗಳು ಬಂದಿಲ್ಲ. ದಯವಿಟ್ಟು ನಂತರ ಪರಿಶೀಲಿಸಿ.', 'अभी तक कोई कोटेशन नहीं मिला। कृपया बाद में जाँचें।'), '**Rate this repair**': ('**ಈ ರಿಪೇರಿಗೆ ರೇಟಿಂಗ್ ನೀಡಿ**', '**इस मरम्मत को रेटिंग दें**'), 'Comment (optional)': ('ಕಾಮೆಂಟ್ (ಐಚ್ಛಿಕ)', 'टिप्पणी (वैकल्पिक)'), 'SUBMIT REVIEW': ('ವಿಮರ್ಶೆ ಸಲ್ಲಿಸಿ', 'समीक्षा जमा करें'), 'Sort quotes by': ('ಕೊಟೇಶನ್\u200cಗಳನ್ನು ವಿಂಗಡಿಸಿ', 'कोटेशन क्रमबद्ध करें'), 'Maximum budget (₹)': ('ಗರಿಷ್ಠ ಬಜೆಟ್ (₹)', 'अधिकतम बजट (₹)'), '📊 Compare side by side': ('📊 ಅಕ್ಕಪಕ್ಕ ಹೋಲಿಸಿ', '📊 साथ-साथ तुलना करें'), '⬇ DOWNLOAD COMPARISON (CSV)': ('⬇ ಹೋಲಿಕೆ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ (CSV)', '⬇ तुलना डाउनलोड करें (CSV)'), 'CHANGE MECHANIC': ('ಮೆಕ್ಯಾನಿಕ್ ಬದಲಿಸಿ', 'मैकेनिक बदलें'), 'SELECT THIS MECHANIC': ('ಈ ಮೆಕ್ಯಾನಿಕ್ ಆಯ್ಕೆಮಾಡಿ', 'इस मैकेनिक को चुनें'), 'AI Vehicle Damage Inspection System': ('AI ವಾಹನ ಹಾನಿ ಪರಿಶೀಲನಾ ವ್ಯವಸ್ಥೆ', 'AI वाहन क्षति निरीक्षण प्रणाली'), 'Upload': ('ಅಪ್\u200cಲೋಡ್', 'अपलोड'), 'Analyse': ('ವಿಶ್ಲೇಷಣೆ', 'विश्लेषण'), 'Share report': ('ವರದಿ ಹಂಚಿಕೆ', 'रिपोर्ट साझा करें'), '🗺 Workshops map': ('🗺 ವರ್ಕ್\u200cಶಾಪ್ ನಕ್ಷೆ', '🗺 वर्कशॉप का नक्शा'), 'Show workshops in': ('ಇಲ್ಲಿನ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳನ್ನು ತೋರಿಸಿ', 'यहाँ के वर्कशॉप दिखाएँ'), '🗺 Where are these workshops?': ('🗺 ಈ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳು ಎಲ್ಲಿವೆ?', '🗺 ये वर्कशॉप कहाँ हैं?'), 'No workshops with a known area to show yet.': ('ತೋರಿಸಲು ತಿಳಿದ ಪ್ರದೇಶದ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳು ಇನ್ನೂ ಇಲ್ಲ.', 'दिखाने के लिए ज्ञात क्षेत्र वाले वर्कशॉप अभी नहीं हैं।'), '💬 Message this workshop': ('💬 ಈ ವರ್ಕ್\u200cಶಾಪ್\u200cಗೆ ಸಂದೇಶ ಕಳುಹಿಸಿ', '💬 इस वर्कशॉप को संदेश भेजें'), '**💬 Messages with customer**': ('**💬 ಗ್ರಾಹಕರೊಂದಿಗೆ ಸಂದೇಶಗಳು**', '**💬 ग्राहक के साथ संदेश**'), 'No messages yet. Ask a question or share details about the damage.': ('ಇನ್ನೂ ಸಂದೇಶಗಳಿಲ್ಲ. ಪ್ರಶ್ನೆ ಕೇಳಿ ಅಥವಾ ಹಾನಿಯ ವಿವರ ಹಂಚಿಕೊಳ್ಳಿ.', 'अभी कोई संदेश नहीं। प्रश्न पूछें या क्षति का विवरण साझा करें।'), 'Your message': ('ನಿಮ್ಮ ಸಂದೇಶ', 'आपका संदेश'), 'SEND MESSAGE': ('ಸಂದೇಶ ಕಳುಹಿಸಿ', 'संदेश भेजें'), 'Type a message first.': ('ಮೊದಲು ಸಂದೇಶ ಬರೆಯಿರಿ.', 'पहले संदेश लिखें।'), 'For privacy, phone numbers are shared automatically once a mechanic is selected.': ('ಗೌಪ್ಯತೆಗಾಗಿ, ಮೆಕ್ಯಾನಿಕ್ ಆಯ್ಕೆಯಾದ ನಂತರ ಫೋನ್ ಸಂಖ್ಯೆ ತಾನಾಗಿ ಹಂಚಿಕೆಯಾಗುತ್ತದೆ.', 'गोपनीयता के लिए, मैकेनिक चुने जाने के बाद फ़ोन नंबर अपने आप साझा हो जाता है।'), '🗑 Delete this report': ('🗑 ಈ ವರದಿಯನ್ನು ಅಳಿಸಿ', '🗑 यह रिपोर्ट हटाएँ'), 'This permanently deletes the report, all quotations and messages.': ('ಇದು ವರದಿ, ಎಲ್ಲಾ ಕೊಟೇಶನ್\u200cಗಳು ಮತ್ತು ಸಂದೇಶಗಳನ್ನು ಶಾಶ್ವತವಾಗಿ ಅಳಿಸುತ್ತದೆ.', 'यह रिपोर्ट, सभी कोटेशन और संदेश हमेशा के लिए हटा देगा।'), 'I understand, delete this report': ('ಅರ್ಥವಾಯಿತು, ಈ ವರದಿಯನ್ನು ಅಳಿಸಿ', 'मैं समझता हूँ, यह रिपोर्ट हटाएँ'), 'DELETE REPORT': ('ವರದಿ ಅಳಿಸಿ', 'रिपोर्ट हटाएँ'), 'Tick the box to confirm.': ('ದೃಢೀಕರಿಸಲು ಬಾಕ್ಸ್ ಆಯ್ಕೆಮಾಡಿ.', 'पुष्टि के लिए बॉक्स चुनें।'), 'Cost breakdown (parts, labour, paint)': ('ವೆಚ್ಚ ವಿಂಗಡಣೆ (ಬಿಡಿಭಾಗ, ಕೂಲಿ, ಬಣ್ಣ)', 'लागत विवरण (पार्ट्स, मज़दूरी, पेंट)')}
+TR = {'⋮ Menu': ('⋮ ಮೆನು', '⋮ मेनू'), 'Signed in as mechanic': ('ಮೆಕ್ಯಾನಿಕ್ ಆಗಿ ಲಾಗಿನ್ ಆಗಿದ್ದೀರಿ', 'मैकेनिक के रूप में लॉग इन'), '**👋 Welcome, guest**': ('**👋 ಸ್ವಾಗತ, ಅತಿಥಿ**', '**👋 स्वागत है, अतिथि**'), 'Not signed in. Customers do not need to log in.': ('ಲಾಗಿನ್ ಆಗಿಲ್ಲ. ಗ್ರಾಹಕರು ಲಾಗಿನ್ ಆಗುವ ಅಗತ್ಯವಿಲ್ಲ.', 'लॉग इन नहीं है। ग्राहकों को लॉग इन करने की ज़रूरत नहीं।'), '🔧 Mechanic dashboard': ('🔧 ಮೆಕ್ಯಾನಿಕ್ ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್', '🔧 मैकेनिक डैशबोर्ड'), '🚪 Log out': ('🚪 ಲಾಗ್ ಔಟ್', '🚪 लॉग आउट'), 'Mechanic phone number': ('ಮೆಕ್ಯಾನಿಕ್ ಫೋನ್ ಸಂಖ್ಯೆ', 'मैकेनिक फ़ोन नंबर'), 'Password': ('ಪಾಸ್\u200cವರ್ಡ್', 'पासवर्ड'), '🔑 LOG IN': ('🔑 ಲಾಗಿನ್', '🔑 लॉग इन'), 'Incorrect phone number or password.': ('ಫೋನ್ ಸಂಖ್ಯೆ ಅಥವಾ ಪಾಸ್\u200cವರ್ಡ್ ತಪ್ಪಾಗಿದೆ.', 'फ़ोन नंबर या पासवर्ड गलत है।'), '📝 Register a workshop': ('📝 ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ', '📝 वर्कशॉप पंजीकरण'), 'QUICK LINKS': ('ತ್ವರಿತ ಲಿಂಕ್\u200cಗಳು', 'त्वरित लिंक'), '📷 New damage inspection': ('📷 ಹೊಸ ಹಾನಿ ಪರಿಶೀಲನೆ', '📷 नई क्षति जाँच'), '📂 My reports and history': ('📂 ನನ್ನ ವರದಿಗಳು ಮತ್ತು ಇತಿಹಾಸ', '📂 मेरी रिपोर्ट और इतिहास'), '🧾 Track repair / quotations': ('🧾 ರಿಪೇರಿ / ಕೊಟೇಶನ್ ಟ್ರ್ಯಾಕ್', '🧾 मरम्मत / कोटेशन ट्रैक करें'), '🔐 Admin dashboard': ('🔐 ಅಡ್ಮಿನ್ ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್', '🔐 एडमिन डैशबोर्ड'), 'Log out of admin': ('ಅಡ್ಮಿನ್\u200cನಿಂದ ಲಾಗ್ ಔಟ್', 'एडमिन से लॉग आउट'), '❓ How it works': ('❓ ಇದು ಹೇಗೆ ಕೆಲಸ ಮಾಡುತ್ತದೆ', '❓ यह कैसे काम करता है'), '🛟 Help and tips': ('🛟 ಸಹಾಯ ಮತ್ತು ಸಲಹೆಗಳು', '🛟 सहायता और सुझाव'), '🔄 Reset session': ('🔄 ಸೆಶನ್ ಮರುಹೊಂದಿಸಿ', '🔄 सेशन रीसेट करें'), 'Ask about your repair…': ('ನಿಮ್ಮ ರಿಪೇರಿ ಬಗ್ಗೆ ಕೇಳಿ…', 'अपनी मरम्मत के बारे में पूछें…'), 'SEND': ('ಕಳುಹಿಸಿ', 'भेजें'), 'Clear chat': ('ಚಾಟ್ ತೆರವುಗೊಳಿಸಿ', 'चैट साफ़ करें'), '💬 Ask the AutoVision assistant': ('💬 ಆಟೋವಿಷನ್ ಸಹಾಯಕರನ್ನು ಕೇಳಿ', '💬 ऑटोविज़न सहायक से पूछें'), 'Admin password': ('ಅಡ್ಮಿನ್ ಪಾಸ್\u200cವರ್ಡ್', 'एडमिन पासवर्ड'), 'OPEN DASHBOARD': ('ಡ್ಯಾಶ್\u200cಬೋರ್ಡ್ ತೆರೆಯಿರಿ', 'डैशबोर्ड खोलें'), 'Incorrect password.': ('ಪಾಸ್\u200cವರ್ಡ್ ತಪ್ಪಾಗಿದೆ.', 'पासवर्ड गलत है।'), '**Most common damage**': ('**ಅತಿ ಸಾಮಾನ್ಯ ಹಾನಿ**', '**सबसे आम क्षति**'), '**Severity split**': ('**ತೀವ್ರತೆ ವಿಂಗಡಣೆ**', '**गंभीरता विभाजन**'), '**Reports by area**': ('**ಪ್ರದೇಶವಾರು ವರದಿಗಳು**', '**क्षेत्रवार रिपोर्ट**'), '**Repair status**': ('**ರಿಪೇರಿ ಸ್ಥಿತಿ**', '**मरम्मत की स्थिति**'), '**Reports per day**': ('**ದಿನಕ್ಕೆ ವರದಿಗಳು**', '**प्रति दिन रिपोर्ट**'), '**Recent reports**': ('**ಇತ್ತೀಚಿನ ವರದಿಗಳು**', '**हाल की रिपोर्ट**'), '**Workshop leaderboard**': ('**ವರ್ಕ್\u200cಶಾಪ್ ಲೀಡರ್\u200cಬೋರ್ಡ್**', '**वर्कशॉप लीडरबोर्ड**'), '⬇ EXPORT ALL REPORTS (CSV)': ('⬇ ಎಲ್ಲಾ ವರದಿಗಳನ್ನು ರಫ್ತು ಮಾಡಿ (CSV)', '⬇ सभी रिपोर्ट एक्सपोर्ट करें (CSV)'), 'Vehicle Damage Inspection': ('ವಾಹನ ಹಾನಿ ಪರಿಶೀಲನೆ', 'वाहन क्षति निरीक्षण'), '📂 My previous reports': ('📂 ನನ್ನ ಹಿಂದಿನ ವರದಿಗಳು', '📂 मेरी पिछली रिपोर्ट'), 'Enter your 10-digit phone number': ('ನಿಮ್ಮ 10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆಯನ್ನು ನಮೂದಿಸಿ', 'अपना 10 अंकों का फ़ोन नंबर दर्ज करें'), 'No reports found for this number.': ('ಈ ಸಂಖ್ಯೆಗೆ ವರದಿಗಳು ಸಿಗಲಿಲ್ಲ.', 'इस नंबर के लिए कोई रिपोर्ट नहीं मिली।'), '🧾 Insurance claim checklist': ('🧾 ವಿಮಾ ಕ್ಲೈಮ್ ಪರಿಶೀಲನಾ ಪಟ್ಟಿ', '🧾 बीमा क्लेम चेकलिस्ट'), 'Upload vehicle image': ('ವಾಹನದ ಚಿತ್ರ ಅಪ್\u200cಲೋಡ್ ಮಾಡಿ', 'वाहन की तस्वीर अपलोड करें'), 'Detection confidence': ('ಪತ್ತೆ ವಿಶ್ವಾಸ ಮಟ್ಟ', 'पहचान विश्वास स्तर'), '⚡ ANALYSE VEHICLE DAMAGE': ('⚡ ವಾಹನ ಹಾನಿ ವಿಶ್ಲೇಷಿಸಿ', '⚡ वाहन क्षति का विश्लेषण करें'), 'Upload a vehicle image first.': ('ಮೊದಲು ವಾಹನದ ಚಿತ್ರ ಅಪ್\u200cಲೋಡ್ ಮಾಡಿ.', 'पहले वाहन की तस्वीर अपलोड करें।'), 'START NEW INSPECTION': ('ಹೊಸ ಪರಿಶೀಲನೆ ಪ್ರಾರಂಭಿಸಿ', 'नई जाँच शुरू करें'), '### AI Inspection Result': ('### AI ಪರಿಶೀಲನೆ ಫಲಿತಾಂಶ', '### AI निरीक्षण परिणाम'), 'AI cost estimates are indicative and must be confirmed by a mechanic.': ('AI ವೆಚ್ಚದ ಅಂದಾಜುಗಳು ಸೂಚಕ ಮಾತ್ರ; ಮೆಕ್ಯಾನಿಕ್ ದೃಢೀಕರಿಸಬೇಕು.', 'AI लागत अनुमान केवल संकेतक हैं; मैकेनिक को पुष्टि करनी होगी।'), '### Share report with mechanics': ('### ಮೆಕ್ಯಾನಿಕ್\u200cಗಳೊಂದಿಗೆ ವರದಿ ಹಂಚಿಕೊಳ್ಳಿ', '### मैकेनिकों के साथ रिपोर्ट साझा करें'), 'Customer name': ('ಗ್ರಾಹಕರ ಹೆಸರು', 'ग्राहक का नाम'), '10-digit phone number': ('10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆ', '10 अंकों का फ़ोन नंबर'), 'Vehicle make': ('ವಾಹನ ತಯಾರಕ', 'वाहन निर्माता'), 'Area in Bengaluru': ('ಬೆಂಗಳೂರಿನ ಪ್ರದೇಶ', 'बेंगलुरु में क्षेत्र'), 'If other, type your area': ('ಇತರೆ ಆದರೆ, ನಿಮ್ಮ ಪ್ರದೇಶ ಬರೆಯಿರಿ', 'अन्य हो तो अपना क्षेत्र लिखें'), 'Vehicle model': ('ವಾಹನ ಮಾದರಿ', 'वाहन मॉडल'), 'SHARE DAMAGE REPORT': ('ಹಾನಿ ವರದಿ ಹಂಚಿಕೊಳ್ಳಿ', 'क्षति रिपोर्ट साझा करें'), 'Please complete all fields.': ('ದಯವಿಟ್ಟು ಎಲ್ಲಾ ಕ್ಷೇತ್ರಗಳನ್ನು ಭರ್ತಿ ಮಾಡಿ.', 'कृपया सभी फ़ील्ड भरें।'), 'Enter a valid 10-digit phone number.': ('ಮಾನ್ಯ 10 ಅಂಕಿಯ ಫೋನ್ ಸಂಖ್ಯೆ ನಮೂದಿಸಿ.', 'मान्य 10 अंकों का फ़ोन नंबर दर्ज करें।'), '⬇ DOWNLOAD PDF REPORT': ('⬇ PDF ವರದಿ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ', '⬇ PDF रिपोर्ट डाउनलोड करें'), 'Mechanic Portal': ('ಮೆಕ್ಯಾನಿಕ್ ಪೋರ್ಟಲ್', 'मैकेनिक पोर्टल'), 'Mechanic / workshop name': ('ಮೆಕ್ಯಾನಿಕ್ / ವರ್ಕ್\u200cಶಾಪ್ ಹೆಸರು', 'मैकेनिक / वर्कशॉप का नाम'), 'Mobile number': ('ಮೊಬೈಲ್ ಸಂಖ್ಯೆ', 'मोबाइल नंबर'), 'Workshop area': ('ವರ್ಕ್\u200cಶಾಪ್ ಪ್ರದೇಶ', 'वर्कशॉप क्षेत्र'), 'Create password': ('ಪಾಸ್\u200cವರ್ಡ್ ರಚಿಸಿ', 'पासवर्ड बनाएँ'), 'Confirm password': ('ಪಾಸ್\u200cವರ್ಡ್ ದೃಢೀಕರಿಸಿ', 'पासवर्ड की पुष्टि करें'), 'REGISTER WORKSHOP': ('ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ ಮಾಡಿ', 'वर्कशॉप पंजीकृत करें'), 'Registered phone number': ('ನೋಂದಾಯಿತ ಫೋನ್ ಸಂಖ್ಯೆ', 'पंजीकृत फ़ोन नंबर'), 'LOGIN': ('ಲಾಗಿನ್', 'लॉग इन'), 'Register Workshop': ('ವರ್ಕ್\u200cಶಾಪ್ ನೋಂದಣಿ', 'वर्कशॉप पंजीकरण'), 'Mechanic Login': ('ಮೆಕ್ಯಾನಿಕ್ ಲಾಗಿನ್', 'मैकेनिक लॉगिन'), '⭐ Customer reviews': ('⭐ ಗ್ರಾಹಕರ ವಿಮರ್ಶೆಗಳು', '⭐ ग्राहक समीक्षाएँ'), 'Edit workshop profile': ('ವರ್ಕ್\u200cಶಾಪ್ ಪ್ರೊಫೈಲ್ ಸಂಪಾದಿಸಿ', 'वर्कशॉप प्रोफ़ाइल संपादित करें'), 'Services offered': ('ನೀಡುವ ಸೇವೆಗಳು', 'दी जाने वाली सेवाएँ'), 'Working hours': ('ಕೆಲಸದ ಸಮಯ', 'कार्य समय'), 'SAVE PROFILE': ('ಪ್ರೊಫೈಲ್ ಉಳಿಸಿ', 'प्रोफ़ाइल सहेजें'), '🔒 Change password': ('🔒 ಪಾಸ್\u200cವರ್ಡ್ ಬದಲಿಸಿ', '🔒 पासवर्ड बदलें'), 'Current password': ('ಪ್ರಸ್ತುತ ಪಾಸ್\u200cವರ್ಡ್', 'वर्तमान पासवर्ड'), 'New password': ('ಹೊಸ ಪಾಸ್\u200cವರ್ಡ್', 'नया पासवर्ड'), 'Confirm new password': ('ಹೊಸ ಪಾಸ್\u200cವರ್ಡ್ ದೃಢೀಕರಿಸಿ', 'नए पासवर्ड की पुष्टि करें'), 'UPDATE PASSWORD': ('ಪಾಸ್\u200cವರ್ಡ್ ನವೀಕರಿಸಿ', 'पासवर्ड अपडेट करें'), 'LOG OUT': ('ಲಾಗ್ ಔಟ್', 'लॉग आउट'), '### Customer requests matching your area': ('### ನಿಮ್ಮ ಪ್ರದೇಶಕ್ಕೆ ಹೊಂದುವ ಗ್ರಾಹಕರ ವಿನಂತಿಗಳು', '### आपके क्षेत्र के ग्राहक अनुरोध'), 'Show requests': ('ವಿನಂತಿಗಳನ್ನು ತೋರಿಸಿ', 'अनुरोध दिखाएँ'), 'Severity': ('ತೀವ್ರತೆ', 'गंभीरता'), 'UPDATE STATUS': ('ಸ್ಥಿತಿ ನವೀಕರಿಸಿ', 'स्थिति अपडेट करें'), 'Parts (₹)': ('ಬಿಡಿಭಾಗಗಳು (₹)', 'पार्ट्स (₹)'), 'Labour (₹)': ('ಕೂಲಿ (₹)', 'मज़दूरी (₹)'), 'Paint (₹)': ('ಬಣ್ಣ (₹)', 'पेंट (₹)'), 'Days needed': ('ಬೇಕಾದ ದಿನಗಳು', 'आवश्यक दिन'), 'Warranty': ('ವಾರಂಟಿ', 'वारंटी'), 'Repair details': ('ರಿಪೇರಿ ವಿವರಗಳು', 'मरम्मत विवरण'), 'SUBMIT / UPDATE QUOTATION': ('ಕೊಟೇಶನ್ ಸಲ್ಲಿಸಿ / ನವೀಕರಿಸಿ', 'कोटेशन जमा / अपडेट करें'), 'WITHDRAW MY QUOTE': ('ನನ್ನ ಕೊಟೇಶನ್ ಹಿಂಪಡೆಯಿರಿ', 'मेरा कोटेशन वापस लें'), 'Compare Mechanic Quotations': ('ಮೆಕ್ಯಾನಿಕ್ ಕೊಟೇಶನ್\u200cಗಳನ್ನು ಹೋಲಿಸಿ', 'मैकेनिक कोटेशन की तुलना करें'), 'Damage Report ID': ('ಹಾನಿ ವರದಿ ಐಡಿ', 'क्षति रिपोर्ट आईडी'), 'Customer phone number': ('ಗ್ರಾಹಕರ ಫೋನ್ ಸಂಖ್ಯೆ', 'ग्राहक का फ़ोन नंबर'), 'FIND QUOTATIONS': ('ಕೊಟೇಶನ್\u200cಗಳನ್ನು ಹುಡುಕಿ', 'कोटेशन खोजें'), 'Report ID not found.': ('ವರದಿ ಐಡಿ ಸಿಗಲಿಲ್ಲ.', 'रिपोर्ट आईडी नहीं मिली।'), 'Phone number does not match this report.': ('ಫೋನ್ ಸಂಖ್ಯೆ ಈ ವರದಿಗೆ ಹೊಂದುವುದಿಲ್ಲ.', 'फ़ोन नंबर इस रिपोर्ट से मेल नहीं खाता।'), '⬇ DOWNLOAD COMPLETE REPAIR JOURNEY (PDF)': ('⬇ ಸಂಪೂರ್ಣ ರಿಪೇರಿ ಪ್ರಯಾಣ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ (PDF)', '⬇ पूरी मरम्मत यात्रा डाउनलोड करें (PDF)'), 'No quotations received yet. Please check again later.': ('ಇನ್ನೂ ಕೊಟೇಶನ್\u200cಗಳು ಬಂದಿಲ್ಲ. ದಯವಿಟ್ಟು ನಂತರ ಪರಿಶೀಲಿಸಿ.', 'अभी तक कोई कोटेशन नहीं मिला। कृपया बाद में जाँचें।'), '**Rate this repair**': ('**ಈ ರಿಪೇರಿಗೆ ರೇಟಿಂಗ್ ನೀಡಿ**', '**इस मरम्मत को रेटिंग दें**'), 'Comment (optional)': ('ಕಾಮೆಂಟ್ (ಐಚ್ಛಿಕ)', 'टिप्पणी (वैकल्पिक)'), 'SUBMIT REVIEW': ('ವಿಮರ್ಶೆ ಸಲ್ಲಿಸಿ', 'समीक्षा जमा करें'), 'Sort quotes by': ('ಕೊಟೇಶನ್\u200cಗಳನ್ನು ವಿಂಗಡಿಸಿ', 'कोटेशन क्रमबद्ध करें'), 'Maximum budget (₹)': ('ಗರಿಷ್ಠ ಬಜೆಟ್ (₹)', 'अधिकतम बजट (₹)'), '📊 Compare side by side': ('📊 ಅಕ್ಕಪಕ್ಕ ಹೋಲಿಸಿ', '📊 साथ-साथ तुलना करें'), '⬇ DOWNLOAD COMPARISON (CSV)': ('⬇ ಹೋಲಿಕೆ ಡೌನ್\u200cಲೋಡ್ ಮಾಡಿ (CSV)', '⬇ तुलना डाउनलोड करें (CSV)'), 'CHANGE MECHANIC': ('ಮೆಕ್ಯಾನಿಕ್ ಬದಲಿಸಿ', 'मैकेनिक बदलें'), 'SELECT THIS MECHANIC': ('ಈ ಮೆಕ್ಯಾನಿಕ್ ಆಯ್ಕೆಮಾಡಿ', 'इस मैकेनिक को चुनें'), 'AI Vehicle Damage Inspection System': ('AI ವಾಹನ ಹಾನಿ ಪರಿಶೀಲನಾ ವ್ಯವಸ್ಥೆ', 'AI वाहन क्षति निरीक्षण प्रणाली'), 'Upload': ('ಅಪ್\u200cಲೋಡ್', 'अपलोड'), 'Analyse': ('ವಿಶ್ಲೇಷಣೆ', 'विश्लेषण'), 'Share report': ('ವರದಿ ಹಂಚಿಕೆ', 'रिपोर्ट साझा करें'), '🗺 Workshops map': ('🗺 ವರ್ಕ್\u200cಶಾಪ್ ನಕ್ಷೆ', '🗺 वर्कशॉप का नक्शा'), 'Show workshops in': ('ಇಲ್ಲಿನ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳನ್ನು ತೋರಿಸಿ', 'यहाँ के वर्कशॉप दिखाएँ'), '🗺 Where are these workshops?': ('🗺 ಈ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳು ಎಲ್ಲಿವೆ?', '🗺 ये वर्कशॉप कहाँ हैं?'), 'No workshops with a known area to show yet.': ('ತೋರಿಸಲು ತಿಳಿದ ಪ್ರದೇಶದ ವರ್ಕ್\u200cಶಾಪ್\u200cಗಳು ಇನ್ನೂ ಇಲ್ಲ.', 'दिखाने के लिए ज्ञात क्षेत्र वाले वर्कशॉप अभी नहीं हैं।'), '💬 Message this workshop': ('💬 ಈ ವರ್ಕ್\u200cಶಾಪ್\u200cಗೆ ಸಂದೇಶ ಕಳುಹಿಸಿ', '💬 इस वर्कशॉप को संदेश भेजें'), '**💬 Messages with customer**': ('**💬 ಗ್ರಾಹಕರೊಂದಿಗೆ ಸಂದೇಶಗಳು**', '**💬 ग्राहक के साथ संदेश**'), 'No messages yet. Ask a question or share details about the damage.': ('ಇನ್ನೂ ಸಂದೇಶಗಳಿಲ್ಲ. ಪ್ರಶ್ನೆ ಕೇಳಿ ಅಥವಾ ಹಾನಿಯ ವಿವರ ಹಂಚಿಕೊಳ್ಳಿ.', 'अभी कोई संदेश नहीं। प्रश्न पूछें या क्षति का विवरण साझा करें।'), 'Your message': ('ನಿಮ್ಮ ಸಂದೇಶ', 'आपका संदेश'), 'SEND MESSAGE': ('ಸಂದೇಶ ಕಳುಹಿಸಿ', 'संदेश भेजें'), 'Type a message first.': ('ಮೊದಲು ಸಂದೇಶ ಬರೆಯಿರಿ.', 'पहले संदेश लिखें।'), 'For privacy, phone numbers are shared automatically once a mechanic is selected.': ('ಗೌಪ್ಯತೆಗಾಗಿ, ಮೆಕ್ಯಾನಿಕ್ ಆಯ್ಕೆಯಾದ ನಂತರ ಫೋನ್ ಸಂಖ್ಯೆ ತಾನಾಗಿ ಹಂಚಿಕೆಯಾಗುತ್ತದೆ.', 'गोपनीयता के लिए, मैकेनिक चुने जाने के बाद फ़ोन नंबर अपने आप साझा हो जाता है।'), '🗑 Delete this report': ('🗑 ಈ ವರದಿಯನ್ನು ಅಳಿಸಿ', '🗑 यह रिपोर्ट हटाएँ'), 'This permanently deletes the report, all quotations and messages.': ('ಇದು ವರದಿ, ಎಲ್ಲಾ ಕೊಟೇಶನ್\u200cಗಳು ಮತ್ತು ಸಂದೇಶಗಳನ್ನು ಶಾಶ್ವತವಾಗಿ ಅಳಿಸುತ್ತದೆ.', 'यह रिपोर्ट, सभी कोटेशन और संदेश हमेशा के लिए हटा देगा।'), 'I understand, delete this report': ('ಅರ್ಥವಾಯಿತು, ಈ ವರದಿಯನ್ನು ಅಳಿಸಿ', 'मैं समझता हूँ, यह रिपोर्ट हटाएँ'), 'DELETE REPORT': ('ವರದಿ ಅಳಿಸಿ', 'रिपोर्ट हटाएँ'), 'Tick the box to confirm.': ('ದೃಢೀಕರಿಸಲು ಬಾಕ್ಸ್ ಆಯ್ಕೆಮಾಡಿ.', 'पुष्टि के लिए बॉक्स चुनें।'), 'Cost breakdown (parts, labour)': ('ವೆಚ್ಚ ವಿಂಗಡಣೆ (ಬಿಡಿಭಾಗ, ಕೂಲಿ, ಬಣ್ಣ)', 'लागत विवरण (पार्ट्स, मज़दूरी, पेंट)')}
 TR.update({'➕ Add more angles (optional, up to 3)': ('➕ ಇನ್ನಷ್ಟು ಕೋನಗಳನ್ನು ಸೇರಿಸಿ (ಐಚ್ಛಿಕ, ಗರಿಷ್ಠ 3)', '➕ और एंगल जोड़ें (वैकल्पिक, अधिकतम 3)'), '📸 Other angles': ('📸 ಇತರ ಕೋನಗಳು', '📸 अन्य एंगल'), '🚗 My Garage': ('🚗 ನನ್ನ ಗ್ಯಾರೇಜ್', '🚗 मेरा गैराज'), 'Phone number for My Garage': ('ಗ್ಯಾರೇಜ್\u200cಗಾಗಿ ಫೋನ್ ಸಂಖ್ಯೆ', 'गैराज के लिए फ़ोन नंबर'), 'Remove': ('ತೆಗೆಯಿರಿ', 'हटाएँ'), 'ADD VEHICLE': ('ವಾಹನ ಸೇರಿಸಿ', 'वाहन जोड़ें'), 'Use a saved vehicle': ('ಉಳಿಸಿದ ವಾಹನ ಬಳಸಿ', 'सहेजा हुआ वाहन उपयोग करें'), 'Email (optional, for quote alerts)': ('ಇಮೇಲ್ (ಐಚ್ಛಿಕ, ಕೊಟೇಶನ್ ಸೂಚನೆಗಳಿಗಾಗಿ)', 'ईमेल (वैकल्पिक, कोटेशन अलर्ट के लिए)'), 'Save this vehicle to My Garage': ('ಈ ವಾಹನವನ್ನು ನನ್ನ ಗ್ಯಾರೇಜ್\u200cಗೆ ಉಳಿಸಿ', 'इस वाहन को मेरे गैराज में सहेजें'), 'Open for new jobs': ('ಹೊಸ ಕೆಲಸಗಳಿಗೆ ತೆರೆದಿದೆ', 'नए कामों के लिए खुला'), 'Price list (optional)': ('ಬೆಲೆ ಪಟ್ಟಿ (ಐಚ್ಛಿಕ)', 'मूल्य सूची (वैकल्पिक)'), '**📷 Repair photos**': ('**📷 ರಿಪೇರಿ ಫೋಟೋಗಳು**', '**📷 मरम्मत की तस्वीरें**'), '🎨 Theme (experimental)': ('🎨 ಥೀಮ್ (ಪ್ರಾಯೋಗಿಕ)', '🎨 थीम (प्रायोगिक)')})
 NAV_TR = {"Home": ("ಮುಖಪುಟ", "होम"), "Customer": ("ಗ್ರಾಹಕ", "ग्राहक"), "Mechanic": ("ಮೆಕ್ಯಾನಿಕ್", "मैकेनिक"),
           "Quotations": ("ಕೊಟೇಶನ್‌ಗಳು", "कोटेशन"), "About": ("ಬಗ್ಗೆ", "परिचय")}
@@ -568,33 +553,28 @@ def render_account_menu():
     admin = st.session_state.get("admin_ok", False)
 
     if hasattr(st, "popover"):
-        box = st.popover("⋮", use_container_width=True)
+        box = st.popover("⋮", width="stretch")
     else:
         box = st.expander(tr("⋮ Menu"))
 
     with box:
-        from html import escape as _esc
-        h_name = mech["name"] if mech else "Guest"
-        h_sub = f"{mech['area']}  •  {mech['phone']}" if mech else "Not signed in"
-        h_pill = "MECHANIC" if mech else "GUEST"
-        st.markdown(
-            f"<div class='mn-head'><div class='mn-avatar'>{_esc(h_name[:1].upper())}</div>"
-            f"<div><div class='mn-name'>{_esc(h_name)}</div><div class='mn-sub'>{_esc(h_sub)}</div>"
-            f"<span class='mn-pill{' on' if mech else ''}'>{h_pill}</span></div></div>",
-            unsafe_allow_html=True)
-        if not mech:
+        if mech:
+            st.markdown(f"**👤 {mech['name']}**  \n📍 {mech['area']}  •  📞 {mech['phone']}")
+            st.caption(tr("Signed in as mechanic"))
+        else:
+            st.markdown(tr("**👋 Welcome, guest**"))
             st.caption(tr("Not signed in. Customers do not need to log in."))
         st.divider()
 
         if mech:
             st.button(tr("🔧 Mechanic dashboard"), key="menu_dash", on_click=go_to_page, args=("Mechanic",),
-                      use_container_width=True)
-            st.button(tr("🚪 Log out"), key="menu_logout", on_click=do_logout, use_container_width=True)
+                      width="stretch")
+            st.button(tr("🚪 Log out"), key="menu_logout", on_click=do_logout, width="stretch")
         else:
             with st.form("menu_login_form"):
                 m_phone = st.text_input(tr("Mechanic phone number"), key="menu_phone")
                 m_pw = st.text_input(tr("Password"), type="password", key="menu_pw")
-                go = st.form_submit_button(tr("🔑 LOG IN"), use_container_width=True)
+                go = st.form_submit_button(tr("🔑 LOG IN"), width="stretch")
             if go:
                 found = find_mechanic_login(m_phone, m_pw)
                 if found:
@@ -604,21 +584,21 @@ def render_account_menu():
                 else:
                     st.error(tr("Incorrect phone number or password."))
             st.button(tr("📝 Register a workshop"), key="menu_register", on_click=go_to_page, args=("Mechanic",),
-                      use_container_width=True)
+                      width="stretch")
         st.divider()
 
-        st.markdown(f"<div class='mn-section'>{tr('QUICK LINKS')}</div>", unsafe_allow_html=True)
+        st.caption(tr("QUICK LINKS"))
         st.button(tr("📷 New damage inspection"), key="menu_new", on_click=go_to_page, args=("Customer",),
-                  use_container_width=True)
+                  width="stretch")
         st.button(tr("📂 My reports and history"), key="menu_hist", on_click=go_to_page, args=("Customer",),
-                  use_container_width=True)
+                  width="stretch")
         st.button(tr("🧾 Track repair / quotations"), key="menu_track", on_click=go_to_page, args=("Quotations",),
-                  use_container_width=True)
+                  width="stretch")
         st.button(tr("🔐 Admin dashboard"), key="menu_admin", on_click=go_to_page, args=("About",),
-                  use_container_width=True)
+                  width="stretch")
         if admin:
             st.button(tr("Log out of admin"), key="menu_admin_out",
-                      on_click=lambda: st.session_state.update(admin_ok=False), use_container_width=True)
+                      on_click=lambda: st.session_state.update(admin_ok=False), width="stretch")
         st.divider()
 
         with st.expander(tr("❓ How it works")):
@@ -634,7 +614,7 @@ def render_account_menu():
 - AI estimates are indicative. A mechanic confirms the final price""")
         st.selectbox("🌐 Language / ಭಾಷೆ / भाषा", LANGS, key="lang")
         st.selectbox(tr("🎨 Theme (experimental)"), ["Dark", "Light"], key="theme")
-        st.button(tr("🔄 Reset session"), key="menu_reset", on_click=reset_session, use_container_width=True)
+        st.button(tr("🔄 Reset session"), key="menu_reset", on_click=reset_session, width="stretch")
         st.caption("AutoVision AI v2.0 • Prototype")
 
 
@@ -664,13 +644,23 @@ with nav_col:
                 nav_label(target_page),
                 key=f"working_nav_{target_page.lower()}",
                 type="primary" if st.session_state["page"] == target_page else "secondary",
-                use_container_width=True,
+                width="stretch",
                 on_click=go_to_page,
                 args=(target_page,)
             )
 
 with menu_col:
     render_account_menu()
+
+LIGHT_CSS = """<style>
+.stApp, [data-testid="stAppViewContainer"], .main { background:#f5f2f2 !important; color:#18181b !important; }
+.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp label, .stApp li { color:#18181b !important; }
+.panel, .portal-card, .metric-card, .res-card, .id-card, .st, [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stPopoverBody"] { background:#ffffff !important; border-color:#e3c9cd !important; }
+.metric-value, .res-cost, .id-num { color:#c40f1d !important; }
+input, textarea, [data-baseweb="select"] > div { background:#ffffff !important; color:#18181b !important; }
+.stButton button, .stDownloadButton button, .stFormSubmitButton button { color:#ffffff !important; }
+.hero, .hero * { color:#ffffff !important; }
+</style>"""
 
 if st.session_state.get("theme") == "Light":
     st.markdown(LIGHT_CSS, unsafe_allow_html=True)
@@ -718,7 +708,7 @@ def render_home():
                     unsafe_allow_html=True
                 )
                 st.button(button_text, key=f"home_{key}_button", on_click=go_to_page,
-                          args=(target,), use_container_width=True)
+                          args=(target,), width="stretch")
 
     features = st.columns(4, gap="small")
     feature_items = [("◎", "Accurate<br>AI Analysis"), ("ϟ", "Fast &amp;<br>Reliable"),
@@ -923,8 +913,8 @@ def build_journey_pdf(report_id):
         S.append(tbl(rows, [36 * mm, 27 * mm, 25 * mm, 13 * mm, 25 * mm, 15 * mm, W - 141 * mm]))
         for q in quotes:
             if q["parts"] or q["labour"] or q["paint"]:
-                S.append(Paragraph(esc(f"{q['name']}: parts Rs {int(q['parts'] or 0):,}, labour Rs {int(q['labour'] or 0):,}, "
-                                       f"paint Rs {int(q['paint'] or 0):,}. {q['details'] or ''}"), small))
+                S.append(Paragraph(esc(f"{q['name']}: parts Rs {int(q['parts'] or 0):,}, labour Rs {int(q['labour'] or 0):,}. "
+                                       f"{q['details'] or ''}"), small))
     else:
         S.append(Paragraph("No quotations received yet.", base))
 
@@ -1096,7 +1086,7 @@ def _assistant_answer(intent, ctx, q):
                 "then log in (or use the ⋮ menu). Customers do not need to register. Forgot your password? Log in once and use "
                 "'Change password', or register a new account with a different number.")
     if intent == "mech_quote":
-        return ("Mechanics: log in on the Mechanic page, open a request, enter parts, labour, paint, days and warranty, and press "
+        return ("Mechanics: log in on the Mechanic page, open a request, enter parts, labour, days and warranty, and press "
                 "SUBMIT / UPDATE QUOTATION. You can withdraw or update it any time before the customer selects you.")
     if intent == "choose_quote":
         if quotes:
@@ -1109,7 +1099,7 @@ def _assistant_answer(intent, ctx, q):
                 "look for the 'Recommended' badge.")
     if intent == "quotes_flow":
         if quotes:
-            return f"You have {len(quotes)} quotation(s). Use 'Compare side by side' to see parts, labour and paint, then select a mechanic."
+            return f"You have {len(quotes)} quotation(s). Use 'Compare side by side' to see parts and labour, then select a mechanic."
         return ("After you share your report, mechanics in your area can send quotations. Open the Quotations page, enter your "
                 "Report ID and phone number, and the offers will appear there with a 🔔 notice for new ones.")
     if intent == "cost":
@@ -1137,7 +1127,7 @@ def _assistant_answer(intent, ctx, q):
     if intent == "warranty":
         return "Ask for a written warranty on paint and parts. Each quotation shows the warranty the mechanic offers."
     if intent == "paint":
-        return "Paint is a big share of the bill. Quotations show paint separately so you can compare it between mechanics."
+        return "Paint is a big share of the bill. Ask the mechanic whether painting is included in the labour charge."
     if intent == "scratch":
         return ("Light scratches can often be polished or touched up cheaply. Deep scratches that reach the metal need sanding and "
                 "repainting to prevent rust.")
@@ -1153,7 +1143,7 @@ def _assistant_answer(intent, ctx, q):
         return ("Slight = cosmetic (scratches, small dents). Medium = needs panel work and paint. Severe = major deformation, "
                 "likely panel replacement and a full inspection. It is based on the damage type, its size and how many damages there are.")
     if intent == "accuracy":
-        return ("The AI only recognises the 7 damage types it was trained on, and a confidence score is not a guarantee. Treat the "
+        return ("The AI only recognises the 14 part-specific damage types it was trained on, and a confidence score is not a guarantee. Treat the "
                 "estimate as a guide and confirm it with a mechanic after a physical inspection.")
     if intent == "review":
         return "When your repair status reaches Ready, the Quotations page lets you rate the workshop from 1 to 5 stars."
@@ -1205,6 +1195,238 @@ def assistant_rules(q, ctx):
         if ans:
             return ans
     return _assistant_fallback(q, ctx)
+
+
+PART_OPTIONS = ["Select part", "Front bumper", "Rear bumper", "Fender", "Door", "Bonnet", "Boot",
+                "Headlight", "Tail light", "Windshield", "Rear windshield", "Side mirror",
+                "Running board", "Grille", "Roof", "Quarter panel"]
+
+# Mapping for 14-class part + damage YOLOv11n model (models/parts_damage_v11n.pt)
+PART_DAMAGE_MAP = {
+    "front-windscreen-damage": ("Windshield", "Damage", (4500, 8000), (7500, 13000), (9500, 18000),
+                                "Glass replacement", "Cracked windshield reduces visibility and roof strength."),
+    "rear-windscreen-damage": ("Rear windshield", "Damage", (4000, 7000), (6000, 11000), (7500, 15000),
+                               "Glass replacement", "Damaged rear glass compromises safety and weather sealing."),
+    "headlight-damage": ("Headlight", "Damage", (2500, 5000), (4500, 9500), (6500, 14000),
+                         "Assembly replacement", "Broken headlight reduces night visibility and road safety."),
+    "taillight-damage": ("Tail light", "Damage", (1800, 4000), (3000, 6500), (4500, 9500),
+                         "Assembly replacement", "Broken tail light lowers rear visibility to other drivers."),
+    "sidemirror-damage": ("Side mirror", "Damage", (1500, 3500), (2500, 5500), (4000, 8500),
+                          "Repair / replace", "Damaged side mirror creates blind spots."),
+    "runningboard-damage": ("Running board", "Damage", (2500, 5000), (4500, 9000), (7500, 15000),
+                            "Dent removal / replace", None),
+    "bonnet-dent": ("Bonnet", "Dent", (3500, 6500), (6500, 12000), (11000, 22000),
+                    "Panel beating / replace", None),
+    "boot-dent": ("Boot", "Dent", (3000, 6000), (6000, 11000), (9500, 19000),
+                  "Panel beating / replace", None),
+    "doorouter-dent": ("Door", "Dent", (2500, 5000), (5000, 10000), (8500, 17000),
+                       "Denting / panel replace", None),
+    "fender-dent": ("Fender", "Dent", (2500, 5000), (4500, 9000), (7500, 15000),
+                    "Denting / panel replace", None),
+    "front-bumper-dent": ("Front bumper", "Dent", (3000, 5500), (5500, 10500), (9000, 18000),
+                          "Repair / bumper replace", None),
+    "rear-bumper-dent": ("Rear bumper", "Dent", (2500, 5000), (5000, 9500), (8500, 16500),
+                         "Repair / bumper replace", None),
+    "quaterpanel-dent": ("Quarter panel", "Dent", (3500, 6500), (6500, 12500), (11000, 23000),
+                         "Panel beating / cut-weld", None),
+    "roof-dent": ("Roof", "Dent", (4000, 7500), (7500, 14000), (12500, 26000),
+                  "Panel beating / refinish", None),
+}
+_SEV_RANK = {"Slight": 1, "Medium": 2, "Severe": 3}
+
+
+def _box_area(box):
+    if not box or len(box) != 4:
+        return 0.05
+    return max(0.0, (box[2] - box[0]) * (box[3] - box[1]))
+
+
+def _round_100(val):
+    return int(round(val / 100.0) * 100)
+
+
+def assess_severity_smart(name, box=None):
+    info = PART_DAMAGE_MAP.get(str(name).strip().lower())
+    if not info:
+        return assess_severity(name)
+    part, kind, _, _, _, _, _ = info
+    area = _box_area(box)
+    if part in ("Windshield", "Rear windshield"):
+        level = "Severe"
+        desc = f"{part} damage usually requires full glass replacement to restore safety and clarity."
+    elif part in ("Headlight", "Tail light"):
+        level = "Severe" if area >= 0.04 else "Medium"
+        desc = f"{part} damage typically requires assembly replacement for safe visibility."
+    elif area >= 0.10:
+        level = "Severe"
+        desc = f"Large {part.lower()} {kind.lower()} area; panel repair or replacement likely needed."
+    elif area >= 0.03:
+        level = "Medium"
+        desc = f"Moderate {part.lower()} {kind.lower()}; panel work and refinishing likely needed."
+    else:
+        level = "Slight"
+        desc = f"Small localized {part.lower()} {kind.lower()}; minor repair may suffice."
+    return level, desc
+
+
+def get_estimate_smart(detections):
+    if not detections:
+        return get_estimate(detections)
+    if not any(str(d.get("name", "")).strip().lower() in PART_DAMAGE_MAP for d in detections):
+        return get_estimate(detections)
+
+    items = []
+    tot_lo, tot_hi = 0, 0
+    safety_notes = []
+    worst_sev = "Slight"
+    primary_item = None
+
+    for d in detections:
+        key = str(d.get("name", "")).strip().lower()
+        info = PART_DAMAGE_MAP.get(key)
+        if not info:
+            sub = get_estimate([d])
+            sev = sub["severity"]
+            lo, hi = sub["min"], sub["max"]
+            lbl = damage_title(d)
+            act = "Inspection / repair"
+            s_val = min(1.0, max(0.25, _box_area(d.get("box")) * 4))
+            note = sub.get("safety")
+        else:
+            part_def, kind, r_sl, r_md, r_sv, act, note = info
+            sev, _ = assess_severity_smart(key, d.get("box"))
+            lo, hi = {"Slight": r_sl, "Medium": r_md, "Severe": r_sv}[sev]
+            part_lbl = d.get("part") or part_def
+            lbl = f"{part_lbl} {kind.lower()}" if part_lbl != "Windshield" else "Windshield damage"
+            area = _box_area(d.get("box"))
+            s_val = min(1.0, max(0.25, area * 5.0 if sev != "Severe" else max(0.70, area * 4.5)))
+        tot_lo += lo
+        tot_hi += hi
+        if note and note not in safety_notes:
+            safety_notes.append(note)
+        it = {"label": lbl, "class": d["name"], "action": act, "s": s_val, "lo": lo, "hi": hi, "_sev": sev}
+        items.append(it)
+        if _SEV_RANK.get(sev, 1) > _SEV_RANK.get(worst_sev, 1):
+            worst_sev = sev
+        if primary_item is None or (_SEV_RANK.get(sev, 1), hi) > (_SEV_RANK.get(primary_item["_sev"], 1), primary_item["hi"]):
+            primary_item = it
+
+    factor = 0.90 if len(items) >= 3 else 0.95 if len(items) == 2 else 1.0
+    tot_lo, tot_hi = _round_100(tot_lo * factor), _round_100(tot_hi * factor)
+
+    names_summary = ", ".join(it["label"] for it in items)
+    desc = (f"Detected {len(items)} damaged area(s): {names_summary}. "
+            "Indicative Bengaluru workshop range based on part type and damage size; confirm with a mechanic.")
+    safety = " ".join(safety_notes)
+    if worst_sev == "Severe" and len(items) >= 3 and "Avoid" not in safety:
+        safety = (safety + " Multiple severe impacts detected; inspect mounts and safety systems before driving.").strip()
+
+    for it in items:
+        it.pop("_sev", None)
+
+    return {
+        "primary": primary_item["label"],
+        "severity": worst_sev,
+        "description": desc,
+        "safety": safety,
+        "min": tot_lo,
+        "max": tot_hi,
+        "items": items,
+    }
+
+
+def damage_kind(name):
+    n = str(name).strip().lower()
+    if n in PART_DAMAGE_MAP:
+        return PART_DAMAGE_MAP[n][1]
+    for word, kind in (("scratch", "Scratch"), ("deformation", "Dent"), ("crack", "Crack / Hole"),
+                       ("windshield", "Windshield damage"), ("windscreen", "Windshield damage"),
+                       ("dent", "Dent"), ("damage", "Damage")):
+        if word in n:
+            return kind
+    return n.replace("_", " ").replace("-", " ").title()
+
+
+def damage_title(d):
+    n = str(d.get("name", "")).strip().lower()
+    info = PART_DAMAGE_MAP.get(n)
+    part = d.get("part") or (info[0] if info else None)
+    kind = info[1] if info else damage_kind(n)
+    if part == "Windshield" and ("windshield" in n or "windscreen" in n):
+        return "Windshield damage"
+    return f"{part} {kind.lower()}" if part else kind
+
+def guess_parts(image, detections):
+    """Optional: asks Claude which car part each box is on. Without an API key the customer picks it."""
+    key = _secret("ANTHROPIC_API_KEY")
+    if not key or not detections or all(d.get("part") for d in detections):
+        return
+    try:
+        import base64, io
+        pic = image.convert("RGB")
+        pic.thumbnail((1024, 1024))
+        buf = io.BytesIO()
+        pic.save(buf, "JPEG", quality=85)
+        ask = ("Each box is [left, top, right, bottom] as fractions of this car photo: "
+               + json.dumps([d["box"] for d in detections]) + ". For each box name the car part, choosing from "
+               + json.dumps(PART_OPTIONS[1:]) + ". Use null if unsure. Reply with only a JSON list, one item per box.")
+        body = json.dumps({"model": _secret("ANTHROPIC_MODEL") or "claude-haiku-5-5", "max_tokens": 200,
+                           "messages": [{"role": "user", "content": [
+                               {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                            "data": base64.b64encode(buf.getvalue()).decode()}},
+                               {"type": "text", "text": ask}]}]}).encode()
+        req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body, headers={
+            "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            text = "".join(b.get("text", "") for b in json.loads(resp.read()).get("content", []))
+        for d, part in zip(detections, json.loads(text[text.index("["):text.rindex("]") + 1])):
+            if part in PART_OPTIONS[1:]:
+                d["part"] = part
+    except Exception:
+        pass
+
+
+def draw_damage(image, detections):
+    """Draw non-overlapping boxes, labels, and header/footer summary bars. Returns a BGR array."""
+    from PIL import ImageDraw, ImageFont
+    pic = image.convert("RGB").copy()
+    w, h = pic.size
+    size = max(15, w // 48)
+    try:
+        font = ImageFont.load_default(size=size)
+    except TypeError:
+        font = ImageFont.load_default()
+    bar_h = size + 18 if detections else 0
+    canvas = Image.new("RGB", (w, h + 2 * bar_h), (14, 14, 18))
+    canvas.paste(pic, (0, bar_h))
+    dr = ImageDraw.Draw(canvas)
+    colours = {"Slight": (255, 196, 0), "Medium": (255, 112, 0), "Severe": (220, 20, 45)}
+
+    def tag(x, y, text, fill, ink):
+        l, t, r, b = dr.textbbox((0, 0), text, font=font)
+        tw, th = r - l + 14, b - t + 10
+        x = max(0, min(x, w - tw))
+        y = max(bar_h, min(y, bar_h + h - th))
+        dr.rectangle([x, y, x + tw, y + th], fill=fill)
+        dr.text((x + 7 - l, y + 5 - t), text, font=font, fill=ink)
+
+    for d in detections:
+        level = assess_severity_smart(d["name"], d.get("box"))[0]
+        col = colours.get(level, (255, 112, 0))
+        x1 = d["box"][0] * w
+        y1 = d["box"][1] * h + bar_h
+        x2 = d["box"][2] * w
+        y2 = d["box"][3] * h + bar_h
+        dr.rectangle([x1, y1, x2, y2], outline=col, width=max(3, w // 260))
+        lbl = f"{damage_title(d)} ({level}, {d['confidence'] * 100:.0f}%)"
+        ly = y1 - size - 12 if y1 - size - 12 >= bar_h else y1 + 4
+        tag(x1, ly, lbl, col, (0, 0, 0))
+
+    if detections:
+        est = get_estimate_smart(detections)
+        dr.text((12, 9), f"Overall severity: {est['severity']}", font=font, fill=(255, 255, 255))
+        dr.text((12, bar_h + h + 9), f"Estimated repair: Rs {est['min']:,} - {est['max']:,}", font=font, fill=(90, 230, 120))
+    return np.array(canvas)[:, :, ::-1].copy()
 
 
 def assistant_llm(q, ctx, history):
@@ -1326,21 +1548,21 @@ def render_assistant(key, ctx):
     cols = st.columns(2)
     for i, intent in enumerate(options):
         if cols[i % 2].button(ASSIST_LABELS[intent], key=f"opt_{key}_{intent}_{last}_{show_more}",
-                              use_container_width=True):
+                              width="stretch"):
             _assistant_pick(key, intent, ctx)
             st.rerun()
 
     nav = st.columns(2)
     if not last and not show_more:
-        if nav[0].button("➕ More topics", key=f"more_{key}", use_container_width=True):
+        if nav[0].button("➕ More topics", key=f"more_{key}", width="stretch"):
             st.session_state[more_key] = True
             st.rerun()
     else:
-        if nav[0].button("🏠 Main menu", key=f"home_{key}", use_container_width=True):
+        if nav[0].button("🏠 Main menu", key=f"home_{key}", width="stretch"):
             st.session_state[last_key] = None
             st.session_state[more_key] = False
             st.rerun()
-    if hist and nav[1].button("🧹 Clear chat", key=f"clear_{key}", use_container_width=True):
+    if hist and nav[1].button("🧹 Clear chat", key=f"clear_{key}", width="stretch"):
         st.session_state[hist_key] = []
         st.session_state[last_key] = None
         st.session_state[more_key] = False
@@ -1348,10 +1570,15 @@ def render_assistant(key, ctx):
 
     st.markdown("**Or type / speak your own question**")
     voice_lang = {"English": "en-IN", "ಕನ್ನಡ": "kn-IN", "हिन्दी": "hi-IN"}.get(st.session_state.get("lang", "English"), "en-IN")
-    components.html(VOICE_HTML.replace("__LANG__", voice_lang), height=48)
+    voice_html = VOICE_HTML.replace("__LANG__", voice_lang)
+    if hasattr(st, "iframe"):
+        st.iframe(voice_html, height=48)
+    else:
+        import streamlit.components.v1 as components
+        components.html(voice_html, height=48)
     with st.form(f"assistant_form_{key}", clear_on_submit=True):
         question = st.text_input(tr("Ask about your repair…"), key=f"assistant_q_{key}")
-        sent = st.form_submit_button(tr("SEND"), use_container_width=True)
+        sent = st.form_submit_button(tr("SEND"), width="stretch")
     if sent and question.strip():
         q = question.strip()
         hist.append({"role": "user", "content": q})
@@ -1369,7 +1596,7 @@ def render_admin_dashboard():
     if not st.session_state.get("admin_ok"):
         with st.form("admin_login_form"):
             pw = st.text_input(tr("Admin password"), type="password")
-            if st.form_submit_button(tr("OPEN DASHBOARD"), use_container_width=True):
+            if st.form_submit_button(tr("OPEN DASHBOARD"), width="stretch"):
                 if pw == admin_pw:
                     st.session_state.admin_ok = True
                     st.rerun()
@@ -1427,7 +1654,7 @@ def render_admin_dashboard():
             st.markdown(tr("**Reports per day**"))
             st.line_chart(days.value_counts().sort_index())
         st.markdown(tr("**Recent reports**"))
-        st.dataframe(reports.sort_values("id", ascending=False).head(10), use_container_width=True, hide_index=True)
+        st.dataframe(reports.sort_values("id", ascending=False).head(10), width="stretch", hide_index=True)
         st.download_button(tr("⬇ EXPORT ALL REPORTS (CSV)"), reports.to_csv(index=False), "autovision_reports.csv", "text/csv")
 
     conn = db_connect()
@@ -1450,7 +1677,7 @@ def render_admin_dashboard():
                          f"<div class='metric-value'>{val}</div></div>", unsafe_allow_html=True)
 
     st.markdown(tr("**Workshop leaderboard**"))
-    st.dataframe(mechs, use_container_width=True, hide_index=True)
+    st.dataframe(mechs, width="stretch", hide_index=True)
     st.markdown("**🗄 Database backup and restore**")
     try:
         with open(DB_PATH, "rb") as fh:
@@ -1550,7 +1777,7 @@ def render_workshop_map(mech_ids=None, customer_area=None, area_filter=None):
     shops = df[df["name"] != "You"][["name", "area"]]
     if len(shops):
         st.dataframe(shops.rename(columns={"name": "Workshop", "area": "Area"}),
-                     use_container_width=True, hide_index=True)
+                     width="stretch", hide_index=True)
 
 
 def render_thread(report_id, mechanic_id, role, key, block_phone=True):
@@ -1570,7 +1797,7 @@ def render_thread(report_id, mechanic_id, role, key, block_phone=True):
             st.text(r["body"])
     with st.form(f"msg_form_{key}", clear_on_submit=True):
         body = st.text_area(tr("Your message"), max_chars=500, height=80, key=f"msg_body_{key}")
-        send = st.form_submit_button(tr("SEND MESSAGE"), use_container_width=True)
+        send = st.form_submit_button(tr("SEND MESSAGE"), width="stretch")
     if send:
         text = body.strip()
         if not text:
@@ -1588,15 +1815,6 @@ def render_thread(report_id, mechanic_id, role, key, block_phone=True):
 
 # ------------------------- EXTRAS: QR / EMAIL / PHOTOS / VOICE / THEME -------------------------
 
-LIGHT_CSS = """<style>
-.stApp, [data-testid="stAppViewContainer"], .main { background:#f5f2f2 !important; color:#18181b !important; }
-.stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp p, .stApp label, .stApp li { color:#18181b !important; }
-.panel, .portal-card, .metric-card, .res-card, .id-card, .st, [data-testid="stExpander"], [data-testid="stForm"], [data-testid="stPopoverBody"] { background:#ffffff !important; border-color:#e3c9cd !important; }
-.metric-value, .res-cost, .id-num { color:#c40f1d !important; }
-input, textarea, [data-baseweb="select"] > div { background:#ffffff !important; color:#18181b !important; }
-.stButton button, .stDownloadButton button, .stFormSubmitButton button { color:#ffffff !important; }
-.hero, .hero * { color:#ffffff !important; }
-</style>"""
 
 VOICE_HTML = """<div style="font-family:sans-serif;display:flex;gap:10px;align-items:center">
 <button id="mic" style="background:#c40f1d;color:#fff;border:0;border-radius:8px;padding:8px 14px;font-weight:700;cursor:pointer">🎤 Speak</button>
@@ -1693,7 +1911,7 @@ def looks_like_vehicle(image_bytes):
         model = _load_general_model()
         img = load_image(image_bytes)
         img.thumbnail((640, 640))
-        res = model.predict(source=np.array(img), conf=0.25, verbose=False)[0]
+        res = model.predict(source=img, conf=0.25, verbose=False)[0]
         if res.boxes is None or len(res.boxes) == 0:
             return False
         return any(int(c) in (2, 3, 5, 7) for c in res.boxes.cls.tolist())      # car, motorcycle, bus, truck
@@ -1768,7 +1986,7 @@ def render_customer():
                 st.dataframe([{"Report ID": r["id"], "Date": pretty_ts(r["created"]), "Vehicle": r["vehicle"],
                                "Damage": str(r["damage"]).replace("_", " ").title(), "Severity": r["severity"],
                                "Quotes": r["qcount"], "Repair status": r["repair_status"] or "Open"}
-                              for r in rows], use_container_width=True, hide_index=True)
+                              for r in rows], width="stretch", hide_index=True)
             else:
                 st.info(tr("No reports found for this number."))
 
@@ -1804,7 +2022,7 @@ def render_customer():
                 gm1, gm2 = st.columns(2)
                 g_make = gm1.selectbox("Vehicle make", CAR_MAKES, key="garage_make")
                 g_model = gm2.text_input("Vehicle model", key="garage_model")
-                add_v = st.form_submit_button(tr("ADD VEHICLE"), use_container_width=True)
+                add_v = st.form_submit_button(tr("ADD VEHICLE"), width="stretch")
             if add_v and g_model.strip():
                 conn = db_connect()
                 conn.execute("INSERT OR IGNORE INTO garage (phone, vehicle) VALUES (?, ?)",
@@ -1817,7 +2035,7 @@ def render_customer():
 
     chat_ctx = {}
     if analysis and analysis.get("detections"):
-        _e = get_estimate(analysis["detections"])
+        _e = get_estimate_smart(analysis["detections"])
         chat_ctx = {"damage": _e["primary"].replace("_", " "), "severity": _e["severity"],
                     "min_cost": _e["min"], "max_cost": _e["max"]}
     with st.expander(tr("💬 Ask the AutoVision assistant")):
@@ -1836,7 +2054,7 @@ def render_customer():
         with st.expander("📷 Use the camera instead"):
             cam_file = st.camera_input("Take a photo of the damage", key=f"customer_camera_{st.session_state.up_n}")
         source = upload if upload is not None else cam_file
-        confidence = st.slider(tr("Detection confidence"), 0.25, 0.90, 0.50, 0.05,
+        confidence = st.slider(tr("Detection confidence"), 0.15, 0.90, 0.25, 0.05,
                                help="A higher threshold may reduce weak detections but can miss real damage.")
         extra_files = st.file_uploader(tr("➕ Add more angles (optional, up to 3)"), type=PHONE_TYPES,
                                        accept_multiple_files=True,
@@ -1868,7 +2086,7 @@ def render_customer():
             for note in check_quality(image_bytes):
                 st.warning(f"Photo looks {note}. A clearer photo gives a better result.")
             if not analysed_now:
-                st.image(image_bytes, caption=f"Uploaded vehicle image ({src_name})", use_container_width=True)
+                st.image(image_bytes, caption=f"Uploaded vehicle image ({src_name})", width="stretch")
 
         if st.button(tr("⚡ ANALYSE VEHICLE DAMAGE"), key="analyse_vehicle"):
             if upload_error:
@@ -1881,7 +2099,7 @@ def render_customer():
                         shots = []
                         for nm, data in [(src_name, image_bytes)] + extra_prepared:
                             _, ann, dets = analyse_vehicle(data, confidence)
-                            cost = get_estimate(dets)["max"] if dets else 0
+                            cost = get_estimate_smart(dets)["max"] if dets else 0
                             shots.append({"name": nm, "bytes": data, "annotated": ann, "detections": dets, "cost": cost})
                         main_idx = max(range(len(shots)), key=lambda i: shots[i]["cost"])
                         main = shots[main_idx]
@@ -1917,14 +2135,26 @@ def render_customer():
                        "undamaged. Try a clearer image or arrange a manual inspection.")
             return
 
+        dets = analysis["detections"]
+        clean = load_image(analysis["image_bytes"])
+        clean.thumbnail((1280, 1280))
+        if not analysis.get("parts_checked"):
+            guess_parts(clean, dets)
+            analysis["parts_checked"] = True
+        for i, d in enumerate(dets):
+            choice = st.selectbox(f"Detected part - {damage_title(d)} (box {i + 1}, {d['confidence']*100:.0f}% conf)", PART_OPTIONS,
+                                  index=PART_OPTIONS.index(d.get("part") or "Select part"),
+                                  key=f"part_{analysis.get('file_id')}_{i}")
+            d["part"] = None if choice == "Select part" else choice
+        analysis["annotated"] = draw_damage(clean, dets)
         tab_boxes, tab_heat = st.tabs(["Detection boxes", "Damage heatmap"])
         with tab_boxes:
             st.image(analysis["annotated"], channels="BGR", caption="Detected damage areas",
-                     use_container_width=True)
+                     width="stretch")
         with tab_heat:
             if "heatmap" not in analysis:
                 analysis["heatmap"] = make_heatmap(analysis["image_bytes"], analysis["detections"])
-            st.image(analysis["heatmap"], caption="Damage heatmap", use_container_width=True)
+            st.image(analysis["heatmap"], caption="Damage heatmap", width="stretch")
             st.caption("Red = highest damage concentration. Brighter colour = more confident detection.")
 
         shots = analysis.get("shots") or []
@@ -1935,12 +2165,12 @@ def render_customer():
                 for i, sh in enumerate(shots):
                     if i == m_idx:
                         continue
-                    st.image(sh["annotated"], channels="BGR", caption=sh["name"], use_container_width=True)
-                    st.write(", ".join(f"{d['name'].replace('_', ' ')} ({d['confidence'] * 100:.0f}%)"
+                    st.image(sh["annotated"], channels="BGR", caption=sh["name"], width="stretch")
+                    st.write(", ".join(f"{damage_title(d)} ({d['confidence'] * 100:.0f}%)"
                                        for d in sh["detections"]) or "No damage detected in this angle.")
         if analysis["detections"][0].get("low_conf"):
-            st.warning("Damage found only at a lower confidence (0.30). Please verify it manually.")
-        est = get_estimate(analysis["detections"])
+            st.warning("Damage found only at a lower confidence (0.25). Please verify it manually.")
+        est = get_estimate_smart(analysis["detections"])
         primary = est["primary"]
         severity, description = est["severity"], est["description"]
         min_cost, max_cost = est["min"], est["max"]
@@ -1948,14 +2178,14 @@ def render_customer():
 
         st.markdown(
             f"<div class='res-card'><div><div class='metric-label'>DAMAGE TYPE</div>"
-            f"<div class='res-big'>{primary.replace('_', ' ').title()}</div></div>"
+            f"<div class='res-big'>{primary.replace('_', ' ').replace('-', ' ').title()}</div></div>"
             f"<div>{badge(severity, kind)}</div></div>"
             f"<div class='res-card'><div class='metric-label'>REPAIR ESTIMATE</div>"
             f"<div class='res-cost'>{money(min_cost)} – {money(max_cost) if max_cost else 'Manual check'}</div></div>",
             unsafe_allow_html=True)
         for item in analysis["detections"]:
             st.progress(min(item["confidence"], 1.0),
-                        text=f"{item['name'].replace('_', ' ').title()} — {item['confidence'] * 100:.0f}% confidence")
+                        text=f"{damage_title(item)} ({assess_severity_smart(item['name'], item.get('box'))[0]}), {item['confidence'] * 100:.0f}% confidence")
         st.info(description)
         if est.get("safety"):
             st.warning("⚠️ " + est["safety"])
@@ -1964,7 +2194,7 @@ def render_customer():
                 st.dataframe([{"Damage": it["label"], "Detected as": it["class"].replace("_", " "),
                                "Action": it["action"], "Severity": f"{it['s'] * 100:.0f}%",
                                "Estimate": f"{money(it['lo'])} – {money(it['hi'])}"} for it in est["items"]],
-                             use_container_width=True, hide_index=True)
+                             width="stretch", hide_index=True)
                 st.caption(f"Based on the damaged part, the size of each damage, repair vs replacement, labour "
                            f"(Rs {LABOUR_RATE}/hour), paint, and the number of damages repaired together.")
         d_lo, d_hi = repair_time(severity)
@@ -1989,7 +2219,7 @@ def render_customer():
             vsel = st.selectbox(tr("Use a saved vehicle"), ["New vehicle"] + saved_cars) if saved_cars else "New vehicle"
             email = st.text_input(tr("Email (optional, for quote alerts)"))
             save_garage = st.checkbox(tr("Save this vehicle to My Garage"), value=True)
-            submitted = st.form_submit_button(tr("SHARE DAMAGE REPORT"), use_container_width=True)
+            submitted = st.form_submit_button(tr("SHARE DAMAGE REPORT"), width="stretch")
 
         if submitted:
             area = area_other.strip() if area_pick == "Other" else area_pick
@@ -2032,7 +2262,7 @@ def render_customer():
             st.success("✅ Your report is shared with mechanics in your area.")
             st.markdown("**What happens next**  \n1. Mechanics near you send quotations  \n"
                         "2. Open **Quotations** (button below) to compare them  \n3. Select a mechanic and track the repair")
-            st.button("➡ Go to Quotations", key="go_quotes_btn", on_click=go_to_quotes, use_container_width=True)
+            st.button("➡ Go to Quotations", key="go_quotes_btn", on_click=go_to_quotes, width="stretch")
             share_msg = (f"AutoVision AI report #{last['id']}: {last['vehicle']}, "
                          f"{str(last['damage']).replace('_', ' ')}, severity {last['severity']}. "
                          f"AI estimate Rs {int(last['min_cost'] or 0):,} - Rs {int(last['max_cost'] or 0):,}.")
@@ -2044,7 +2274,7 @@ def render_customer():
             pdf = build_pdf(last)
             if pdf:
                 st.download_button(tr("⬇ DOWNLOAD PDF REPORT"), pdf, f"autovision_report_{last['id']}.pdf",
-                                   "application/pdf", use_container_width=True)
+                                   "application/pdf", width="stretch")
             else:
                 st.caption("Install reportlab (pip install reportlab) to enable PDF download.")
 
@@ -2085,7 +2315,7 @@ def render_mechanic():
                 area_other = st.text_input(tr("If other, type your area"))
                 password = st.text_input(tr("Create password"), type="password")
                 confirm = st.text_input(tr("Confirm password"), type="password")
-                register = st.form_submit_button(tr("REGISTER WORKSHOP"), use_container_width=True)
+                register = st.form_submit_button(tr("REGISTER WORKSHOP"), width="stretch")
             if register:
                 area_final = area_other.strip() if area == "Other" else area
                 if not all([name.strip(), phone.strip(), area_final, password, confirm]):
@@ -2111,7 +2341,7 @@ def render_mechanic():
             with st.form("mechanic_login_form"):
                 phone_login = st.text_input(tr("Registered phone number"), placeholder="9876543210", help="The mobile number you registered with.")
                 password_login = st.text_input(tr("Password"), type="password")
-                login = st.form_submit_button(tr("LOGIN"), use_container_width=True)
+                login = st.form_submit_button(tr("LOGIN"), width="stretch")
             if login:
                 mech = find_mechanic_login(phone_login, password_login)
                 if mech:
@@ -2186,7 +2416,7 @@ def render_mechanic():
             is_open = st.checkbox(tr("Open for new jobs"), value=(mechanic["available"] is None or bool(mechanic["available"])))
             price_list = st.text_area(tr("Price list (optional)"), value=mechanic["price_list"] or "",
                                       placeholder="Dent removal from Rs 1500, full paint Rs 6000 per panel...")
-            if st.form_submit_button(tr("SAVE PROFILE"), use_container_width=True):
+            if st.form_submit_button(tr("SAVE PROFILE"), width="stretch"):
                 conn = db_connect()
                 conn.execute("UPDATE mechanics SET services = ?, hours = ?, available = ?, price_list = ? WHERE id = ?",
                              (services.strip(), hours.strip(), 1 if is_open else 0, price_list.strip(), mechanic["id"]))
@@ -2200,7 +2430,7 @@ def render_mechanic():
             old_pw = st.text_input(tr("Current password"), type="password")
             new_pw = st.text_input(tr("New password"), type="password")
             new_pw2 = st.text_input(tr("Confirm new password"), type="password")
-            if st.form_submit_button(tr("UPDATE PASSWORD"), use_container_width=True):
+            if st.form_submit_button(tr("UPDATE PASSWORD"), width="stretch"):
                 if not verify_password(old_pw, mechanic["password"]):
                     st.error("Current password is incorrect.")
                 elif len(new_pw) < 6:
@@ -2247,9 +2477,9 @@ def render_mechanic():
             a, b = st.columns(2)
             with a:
                 if rep["image"]:
-                    st.image(load_image(rep["image"]), use_container_width=True)
+                    st.image(load_image(rep["image"]), width="stretch")
                 for ph in get_photos(rep["id"], "angle"):
-                    st.image(ph["image"], caption="Another angle", use_container_width=True)
+                    st.image(ph["image"], caption="Another angle", width="stretch")
             with b:
                 st.write(f"**Vehicle:** {rep['vehicle']}")
                 st.write(f"**Damage:** {str(rep['damage']).replace('_', ' ').title()}")
@@ -2299,12 +2529,11 @@ def render_mechanic():
                 return mine[col] if mine and mine[col] is not None else default
 
             st.caption(f"AI estimate for this report: {money(rep['min_cost'])} – {money(rep['max_cost'])}. "
-                       "Your total = parts + labour + paint.")
+                       "Your total = parts + labour.")
             with st.form(f"mechanic_quote_{rep['id']}"):
-                q1, q2, q3 = st.columns(3)
+                q1, q2 = st.columns(2)
                 parts = q1.number_input(tr("Parts (₹)"), 0, step=100, value=int(pv("parts", 0)))
                 labour = q2.number_input(tr("Labour (₹)"), 0, step=100, value=int(pv("labour", 0)))
-                paint = q3.number_input(tr("Paint (₹)"), 0, step=100, value=int(pv("paint", 0)))
                 d1, d2 = st.columns(2)
                 days = d1.number_input(tr("Days needed"), 1, 60, value=int(pv("days", 2)))
                 wopts = ["No warranty", "30 days", "3 months", "6 months", "1 year"]
@@ -2315,7 +2544,8 @@ def render_mechanic():
                 submit_quote = st.form_submit_button(tr("SUBMIT / UPDATE QUOTATION"))
 
             if submit_quote:
-                total = parts + labour + paint
+                total = parts + labour
+                paint = 0
                 if total <= 0:
                     st.error("Enter at least one cost above ₹0.")
                 else:
@@ -2392,7 +2622,7 @@ def render_quotations():
                                           help="The number shown after you shared your report (also in your PDF).")
         phone_input = c2.text_input(tr("Customer phone number"), value=_last.get("phone", ""), placeholder="9876543210",
                                     help="The same phone number you entered when sharing the report.")
-        lookup = st.form_submit_button(tr("FIND QUOTATIONS"), use_container_width=True)
+        lookup = st.form_submit_button(tr("FIND QUOTATIONS"), width="stretch")
 
     if lookup:
         report = get_report(int(report_id_input))
@@ -2422,7 +2652,7 @@ def render_quotations():
     if journey:
         st.download_button(tr("⬇ DOWNLOAD COMPLETE REPAIR JOURNEY (PDF)"), journey,
                            f"autovision_journey_{report_id}.pdf", "application/pdf",
-                           use_container_width=True, key="journey_pdf")
+                           width="stretch", key="journey_pdf")
         st.caption("Includes your report, AI result, all quotations, the selected mechanic and the repair progress.")
     else:
         st.caption("Install reportlab (pip install reportlab) to enable the journey PDF.")
@@ -2435,7 +2665,7 @@ def render_quotations():
                 st.error(tr("Tick the box to confirm."))
             else:
                 conn = db_connect()
-                for tbl in ("messages", "reviews", "quotes"):
+                for tbl in ("photos", "messages", "reviews", "quotes"):
                     conn.execute(f"DELETE FROM {tbl} WHERE report_id = ?", (report_id,))
                 conn.execute("DELETE FROM reports WHERE id = ?", (report_id,))
                 conn.commit()
@@ -2500,10 +2730,10 @@ def render_quotations():
             pc1, pc2 = st.columns(2)
             with pc1:
                 for p in before_p:
-                    st.image(p["image"], caption="Before", use_container_width=True)
+                    st.image(p["image"], caption="Before", width="stretch")
             with pc2:
                 for p in after_p:
-                    st.image(p["image"], caption="After", use_container_width=True)
+                    st.image(p["image"], caption="After", width="stretch")
 
         if status == "Ready":
             conn = db_connect()
@@ -2516,7 +2746,7 @@ def render_quotations():
                     st.markdown(tr("**Rate this repair**"))
                     stars = st.select_slider("Rating", [1, 2, 3, 4, 5], value=5)
                     comment = st.text_input(tr("Comment (optional)"))
-                    if st.form_submit_button(tr("SUBMIT REVIEW"), use_container_width=True):
+                    if st.form_submit_button(tr("SUBMIT REVIEW"), width="stretch"):
                         conn = db_connect()
                         conn.execute("INSERT INTO reviews (report_id, mechanic_id, rating, comment) VALUES (?, ?, ?, ?)",
                                      (report_id, chosen["mechanic_id"], stars, comment.strip()))
@@ -2567,14 +2797,14 @@ def render_quotations():
 
     with st.expander(tr("📊 Compare side by side")):
         table = [{"Mechanic": q["name"], "Area": q["marea"], "Total (₹)": int(q["amount"]),
-                  "Parts": int(q["parts"] or 0), "Labour": int(q["labour"] or 0), "Paint": int(q["paint"] or 0),
+                  "Parts": int(q["parts"] or 0), "Labour": int(q["labour"] or 0),
                   "Days": q["days"] or "–", "Warranty": q["warranty"] or "–",
                   "Rating": round(q["rating"], 1) if q["rating"] else "–"} for q in quotes]
-        st.dataframe(table, use_container_width=True, hide_index=True)
+        st.dataframe(table, width="stretch", hide_index=True)
         import pandas as pd
-        cost_df = pd.DataFrame(table).set_index("Mechanic")[["Parts", "Labour", "Paint"]]
+        cost_df = pd.DataFrame(table).set_index("Mechanic")[["Parts", "Labour"]]
         if cost_df.sum().sum() > 0:
-            st.caption(tr("Cost breakdown (parts, labour, paint)"))
+            st.caption(tr("Cost breakdown (parts, labour)"))
             st.bar_chart(cost_df)
         buf = StringIO()
         writer = csv.DictWriter(buf, fieldnames=list(table[0].keys()))
@@ -2610,7 +2840,7 @@ def render_quotations():
                 if meta:
                     st.write("  •  ".join(meta))
                 if q["parts"] or q["labour"] or q["paint"]:
-                    st.caption(f"Parts {money(q['parts'])} + Labour {money(q['labour'])} + Paint {money(q['paint'])}")
+                    st.caption(f"Parts {money(q['parts'])} + Labour {money(q['labour'])}")
                 st.write(q["details"] or "No repair details provided.")
                 if q["price_list"]:
                     st.caption("💰 Price list: " + q["price_list"])
@@ -2708,7 +2938,3 @@ st.markdown("""
   DETECT&nbsp; • &nbsp;ANALYSE&nbsp; • &nbsp;REPAIR SMARTER
 </div>
 """, unsafe_allow_html=True)
-
-
-
-
