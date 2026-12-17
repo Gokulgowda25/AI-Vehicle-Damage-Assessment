@@ -1,5 +1,5 @@
-streamlit
-ultralytics
+streamlit>=1.49.0
+ultralytics>=8.3.0
 opencv-python-headless
 pillow
 pillow-heif
